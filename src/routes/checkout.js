@@ -4,6 +4,7 @@ import { getAdmin, unwrap } from '../lib/supabaseAdmin.js'
 import { HttpError, requireString, route } from '../lib/http.js'
 import { commissionFor, quoteOrder } from '../lib/pricing.js'
 import { getRoomPrice } from '../lib/settings.js'
+import { AGE_SHARED_IDS, mergeAgeShared } from '../lib/ageShared.js'
 import { charge } from '../lib/payments.js'
 import { orderConfirmationEmail, sendEmail } from '../lib/email.js'
 import {
@@ -130,9 +131,11 @@ router.post(
 /** The package as customers saw it when buying — the published version wins over the browser copy. */
 async function packageSnapshots(rooms) {
   const ids = [...new Set(rooms.map((room) => room.packageId))]
-  const rows = unwrap(await getAdmin().from('app_packages').select('id, data').in('id', ids))
+  const rows = unwrap(await getAdmin().from('app_packages').select('id, data').in('id', [...ids, ...AGE_SHARED_IDS]))
   const published = new Map(rows.map((row) => [row.id, row.data]))
-  return rooms.map((room) => published.get(room.packageId) || room.packageSnapshot || null)
+  const sharedByAge = {}
+  for (const id of AGE_SHARED_IDS) sharedByAge[id.split(':')[1]] = published.get(id)?.shoppingCategories || []
+  return rooms.map((room) => mergeAgeShared(published.get(room.packageId) || room.packageSnapshot || null, sharedByAge))
 }
 
 async function upsertRoom(userId, room) {

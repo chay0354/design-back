@@ -1,5 +1,5 @@
 import { getAdmin, unwrap, fetchAll } from './supabaseAdmin.js'
-import { fetchHtmlViaScrapingBee, isBlockedHtml } from '../scraperFetch.js'
+import { isBlockedHtml, scrapePage } from '../scraperFetch.js'
 import { escapeHtml, layout, sendEmail, siteUrl, button } from './email.js'
 
 /**
@@ -16,7 +16,8 @@ const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 const TIMEOUT_MS = 15000
 const RECHECK_DELAY_MS = 3000
-const CONCURRENCY = 6
+// The scraping service limits parallel requests; stay under it.
+const CONCURRENCY = 4
 export const RUN_INTERVAL_DAYS = 7
 
 const REMOVED_PATTERNS = [
@@ -90,10 +91,11 @@ async function checkOnce(url) {
     const html = response.ok ? (await response.text()).slice(0, 600000) : ''
     let result = classifyResponse({ status: response.status, finalUrl: response.url, originalUrl: url, html })
 
-    // A blocked page tells us nothing — try the scraping proxy when configured.
-    if (result.status === 'unverified' && process.env.SCRAPINGBEE_API_KEY) {
-      const proxied = await fetchHtmlViaScrapingBee(url)
-      if (proxied) result = classifyResponse({ status: 200, finalUrl: url, originalUrl: url, html: proxied })
+    // A blocked page tells us nothing — try the scraping service, and say why when it fails too.
+    if (result.status === 'unverified') {
+      const scraped = await scrapePage(url)
+      if (scraped.html) result = classifyResponse({ status: 200, finalUrl: url, originalUrl: url, html: scraped.html })
+      else result = { ...result, problem: `${result.problem} · ${scraped.reason}` }
     }
     return { ...result, httpStatus: response.status }
   } catch (err) {

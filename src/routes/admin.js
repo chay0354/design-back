@@ -1,5 +1,6 @@
 import { Router } from 'express'
 import { requireAdmin } from '../lib/auth.js'
+import { isBlockedHtml, scrapePage } from '../scraperFetch.js'
 import { fetchAll, getAdmin, unwrap } from '../lib/supabaseAdmin.js'
 import { HttpError, isEmail, optionalNumber, parseDateRange, requireString, route } from '../lib/http.js'
 import { normalizeCode, slugify, randomCode } from '../lib/codes.js'
@@ -695,6 +696,39 @@ router.post(
         .eq('id', row.id),
     )
     res.json({ result })
+  }),
+)
+
+/**
+ * Diagnoses one link step by step: the direct request, then the scraping service.
+ * Shows the admin exactly why a link is "לא ניתן לאמת".
+ */
+router.get(
+  '/links/diagnose',
+  route(async (req, res) => {
+    const url = requireString(req.query.url, 'url', { max: 2000 })
+    if (!/^https?:\/\//i.test(url)) throw new HttpError(400, 'קישור לא תקין')
+    const started = Date.now()
+    let direct
+    try {
+      const response = await fetch(url, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(15000),
+      })
+      const html = await response.text()
+      direct = { status: response.status, finalUrl: response.url, bytes: html.length, blocked: isBlockedHtml(html) }
+    } catch (err) {
+      direct = { status: null, error: String(err?.message || err) }
+    }
+    const scraped = direct.blocked !== false ? await scrapePage(url) : null
+    res.json({
+      url,
+      direct,
+      scraping: scraped ? { ok: Boolean(scraped.html), reason: scraped.reason, attempts: scraped.attempts } : 'not needed',
+      result: await checkLink(url, { delay: 1000 }),
+      ms: Date.now() - started,
+    })
   }),
 )
 

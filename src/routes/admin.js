@@ -20,6 +20,59 @@ import {
 } from '../lib/linkCheck.js'
 import { autoFixBrokenLinks, suggestReplacements } from '../lib/linkSuggest.js'
 
+
+const THEME_KEY_RE = /^(boy|girl|unisex):(0-2|3-5|6-10):[a-z0-9-]{1,60}$/
+const MAPPING_STATUSES = new Set(['match', 'rename', 'images', 'none', 'extra'])
+const SCALE_ID_RE = /^[a-z0-9-]{1,60}$/
+
+function cleanThemeColorScales(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new HttpError(400, 'Invalid themeColorScales')
+  const out = {}
+  for (const [key, ids] of Object.entries(value)) {
+    if (!THEME_KEY_RE.test(key)) throw new HttpError(400, `Invalid theme key ${key}`)
+    if (!Array.isArray(ids) || ids.length < 1 || ids.length > 6 || !ids.every((id) => typeof id === 'string' && SCALE_ID_RE.test(id))) {
+      throw new HttpError(400, 'לכל נושא צריך לבחור בין סקלה אחת לשש סקלות צבעים')
+    }
+    out[key] = [...new Set(ids)]
+  }
+  return out
+}
+
+function cleanMappingEntry(entry) {
+  const count = (v) => {
+    const n = Number(v)
+    return Number.isFinite(n) && n >= 0 ? Math.min(100000, Math.round(n)) : 0
+  }
+  const status = MAPPING_STATUSES.has(entry?.status) ? entry.status : 'none'
+  const out = {
+    bookmarkName: requireString(entry?.bookmarkName, 'bookmarkName', { max: 200, optional: true }),
+    status,
+    aliexpressItems: count(entry?.aliexpressItems),
+    otherItems: count(entry?.otherItems),
+    files: count(entry?.files),
+    note: requireString(entry?.note, 'note', { max: 1000, optional: true }),
+  }
+  if (Array.isArray(entry?.suggestedColorScales)) {
+    out.suggestedColorScales = entry.suggestedColorScales.filter((id) => typeof id === 'string' && SCALE_ID_RE.test(id)).slice(0, 6)
+  }
+  return out
+}
+
+function cleanPackageMapping(value) {
+  if (!value || typeof value !== 'object') throw new HttpError(400, 'Invalid packageMapping')
+  const themes = {}
+  for (const [key, entry] of Object.entries(value.themes ?? {})) {
+    if (!THEME_KEY_RE.test(key)) throw new HttpError(400, `Invalid theme key ${key}`)
+    themes[key] = cleanMappingEntry(entry)
+  }
+  const extras = (Array.isArray(value.extras) ? value.extras : []).slice(0, 200).map((entry) => ({
+    ...cleanMappingEntry(entry),
+    gender: ['boy', 'girl', 'unisex'].includes(entry?.gender) ? entry.gender : 'unisex',
+    ageGroup: ['0-2', '3-5', '6-10'].includes(entry?.ageGroup) ? entry.ageGroup : '0-2',
+  }))
+  return { themes, extras }
+}
+
 const router = Router()
 router.use(requireAdmin)
 
@@ -478,6 +531,8 @@ router.get(
       giftVoucherEmail: await getSetting('gift_voucher_email'),
       guideVideos: await getSetting('guide_videos'),
       applicationGuides: await getSetting('application_guides'),
+      packageMapping: await getSetting('package_mapping'),
+      themeColorScales: await getSetting('theme_color_scales'),
       defaults: DEFAULT_SETTINGS,
       emailConfigured: emailConfigured(),
       paymentProvider: (process.env.PAYMENT_PROVIDER || 'demo').toLowerCase(),
@@ -536,6 +591,12 @@ router.put(
         body: requireString(guide?.body, 'body', { max: 20000, optional: true }),
       }))
       await setSetting('application_guides', guides)
+    }
+    if (body.themeColorScales !== undefined) {
+      await setSetting('theme_color_scales', cleanThemeColorScales(body.themeColorScales))
+    }
+    if (body.packageMapping !== undefined) {
+      await setSetting('package_mapping', cleanPackageMapping(body.packageMapping))
     }
     res.json({ ok: true })
   }),

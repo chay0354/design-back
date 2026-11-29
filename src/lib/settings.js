@@ -22,6 +22,11 @@ export const DEFAULT_SETTINGS = {
   guide_videos: [],
   // Application guides in the personal area toolbox: [{ id, title, subtitle, summary, body }]
   application_guides: [],
+  // Admin "חבילות ותוכן": bookmark mapping per theme ({ themes: { 'gender:age:themeId': {...} }, extras: [] }).
+  // null = use the defaults shipped with the site.
+  package_mapping: null,
+  // Admin "חבילות ותוכן": color scales per theme ({ 'gender:age:themeId': ['warm-natural', ...] }). Public.
+  theme_color_scales: {},
 }
 
 export async function getSetting(key) {

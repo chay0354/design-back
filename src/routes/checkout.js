@@ -230,6 +230,10 @@ router.post(
     const user = req.user
     const rawRooms = Array.isArray(req.body?.rooms) ? req.body.rooms : []
     if (rawRooms.length === 0 || rawRooms.length > MAX_ROOMS) throw new HttpError(400, 'Invalid rooms')
+    // Both purchase confirmations ("ידוע לי כי…") are required for every order.
+    if (req.body?.acceptedTerms !== true) {
+      throw new HttpError(400, 'יש לסמן את שני האישורים כדי להשלים את ההזמנה')
+    }
     const rooms = rawRooms.map(cleanRoom)
 
     const quoteResult = await buildQuote({

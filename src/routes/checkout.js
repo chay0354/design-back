@@ -230,6 +230,8 @@ router.post(
     const user = req.user
     const rawRooms = Array.isArray(req.body?.rooms) ? req.body.rooms : []
     if (rawRooms.length === 0 || rawRooms.length > MAX_ROOMS) throw new HttpError(400, 'Invalid rooms')
+    const customerName = requireString(req.body?.fullName, 'fullName', { max: 120, optional: true })
+
     // Both purchase confirmations ("ידוע לי כי…") are required for every order.
     if (req.body?.acceptedTerms !== true) {
       throw new HttpError(400, 'יש לסמן את שני האישורים כדי להשלים את ההזמנה')
@@ -277,35 +279,37 @@ router.post(
     }
 
     const commissionPercent = influencer ? Number(influencer.commission_percent) : 0
-    const order = unwrap(
-      await db
-        .from('orders')
-        .insert({
-          user_id: user.id,
-          email: user.email,
-          kind: 'packages',
-          status: 'paid',
-          subtotal: quote.subtotal,
-          discount_total: quote.discountTotal,
-          total: quote.total,
-          payment_option: req.body?.paymentOption === 'installments' ? 'installments' : 'full',
-          payment_provider: payment.provider,
-          payment_reference: payment.reference,
-          coupon_id: quote.couponApplied ? coupon.id : null,
-          coupon_code: quote.couponApplied ? coupon.code : '',
-          coupon_percent: quote.couponApplied ? Number(coupon.discount_percent) : 0,
-          influencer_id: influencer?.id ?? null,
-          attribution,
-          commission_percent: commissionPercent,
-          commission_amount: commissionFor(quote.total, commissionPercent),
-          voucher_id: voucherUsed > 0 ? voucher.id : null,
-          voucher_packages_used: voucherUsed,
-          phone: typeof req.body?.phone === 'string' ? req.body.phone.replace(/[^\d+\-\s]/g, '').trim().slice(0, 30) : '',
-          marketing_opt_in: req.body?.marketingOptIn === true,
-        })
-        .select('*')
-        .single(),
-    )
+    const orderFields = {
+      user_id: user.id,
+      email: user.email,
+      kind: 'packages',
+      status: 'paid',
+      subtotal: quote.subtotal,
+      discount_total: quote.discountTotal,
+      total: quote.total,
+      payment_option: req.body?.paymentOption === 'installments' ? 'installments' : 'full',
+      payment_provider: payment.provider,
+      payment_reference: payment.reference,
+      coupon_id: quote.couponApplied ? coupon.id : null,
+      coupon_code: quote.couponApplied ? coupon.code : '',
+      coupon_percent: quote.couponApplied ? Number(coupon.discount_percent) : 0,
+      influencer_id: influencer?.id ?? null,
+      attribution,
+      commission_percent: commissionPercent,
+      commission_amount: commissionFor(quote.total, commissionPercent),
+      voucher_id: voucherUsed > 0 ? voucher.id : null,
+      voucher_packages_used: voucherUsed,
+      phone: typeof req.body?.phone === 'string' ? req.body.phone.replace(/[^\d+\-\s]/g, '').trim().slice(0, 30) : '',
+      marketing_opt_in: req.body?.marketingOptIn === true,
+      customer_name: customerName,
+    }
+    let orderResult = await db.from('orders').insert(orderFields).select('*').single()
+    // Until the customer_name migration runs, save the order without the name rather than failing.
+    if (orderResult.error && /customer_name/.test(orderResult.error.message || '')) {
+      const { customer_name: _skipped, ...withoutName } = orderFields
+      orderResult = await db.from('orders').insert(withoutName).select('*').single()
+    }
+    const order = unwrap(orderResult)
 
     if (voucherUsed > 0) {
       unwrap(
@@ -392,6 +396,11 @@ router.post(
     }
 
     await recordOnProfile(user.id, profileEntries)
+
+    // The name from the contact step becomes the profile name shown in the personal area.
+    if (customerName) {
+      await db.from('petite_profiles').update({ name: customerName }).eq('id', user.id)
+    }
 
     const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.slice(0, 100) : ''
     if (sessionId) {

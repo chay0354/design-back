@@ -77,3 +77,42 @@ test('counts are per unique link and the worst status wins', () => {
   ])
   assert.deepEqual(counts, { ok: 1, broken: 1, unverified: 1, total: 3 })
 })
+
+test('small legitimate store pages are not treated as blocked', async () => {
+  const { isBlockedHtml } = await import('../src/scraperFetch.js')
+  const small = `<html><head><title>מסגרת לתמונה | IKEA</title></head><body>${'x'.repeat(3000)}</body></html>`
+  assert.equal(isBlockedHtml(small), false)
+  assert.equal(isBlockedHtml(`<html><body>${'x'.repeat(3000)}</body></html>`), true)
+  assert.equal(isBlockedHtml(`<title>AliExpress</title><script>var _____tmd_____=1</script>${'x'.repeat(9000)}`), true)
+  assert.equal(isBlockedHtml(''), true)
+})
+
+test('a page the scraping service reports as 404 is broken, not unverified', async () => {
+  const { scrapePage } = await import('../src/scraperFetch.js')
+  const realFetch = globalThis.fetch
+  process.env.SCRAPINGBEE_API_KEY = 'test'
+  globalThis.fetch = async () => new Response('not found', { status: 404 })
+  try {
+    const result = await scrapePage('https://example.com/item/1.html')
+    assert.equal(result.targetStatus, 404)
+    assert.equal(result.attempts.length, 1)
+  } finally {
+    globalThis.fetch = realFetch
+    delete process.env.SCRAPINGBEE_API_KEY
+  }
+})
+
+test('a store 403 through the scraping service is not reported as out of credits', async () => {
+  const { scrapePage } = await import('../src/scraperFetch.js')
+  const realFetch = globalThis.fetch
+  process.env.SCRAPINGBEE_API_KEY = 'test'
+  globalThis.fetch = async () => new Response('forbidden', { status: 403 })
+  try {
+    const result = await scrapePage('https://www.ikea.com/il/he/p/x/')
+    assert.doesNotMatch(result.reason, /קרדיטים/)
+    assert.equal(result.attempts.length, 2)
+  } finally {
+    globalThis.fetch = realFetch
+    delete process.env.SCRAPINGBEE_API_KEY
+  }
+})

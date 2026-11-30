@@ -77,7 +77,7 @@ export function classifyResponse({ status, finalUrl, originalUrl, html }) {
   return { status: 'ok', problem: '' }
 }
 
-async function checkOnce(url) {
+async function directCheck(url) {
   try {
     const response = await fetch(url, {
       headers: {
@@ -89,22 +89,34 @@ async function checkOnce(url) {
       signal: AbortSignal.timeout(TIMEOUT_MS),
     })
     const html = response.ok ? (await response.text()).slice(0, 600000) : ''
-    let result = classifyResponse({ status: response.status, finalUrl: response.url, originalUrl: url, html })
-
-    // A blocked page tells us nothing — try the scraping service, and say why when it fails too.
-    if (result.status === 'unverified') {
-      const scraped = await scrapePage(url)
-      if (scraped.html) result = classifyResponse({ status: 200, finalUrl: url, originalUrl: url, html: scraped.html })
-      else result = { ...result, problem: `${result.problem} · ${scraped.reason}` }
-    }
+    const result = classifyResponse({ status: response.status, finalUrl: response.url, originalUrl: url, html })
     return { ...result, httpStatus: response.status }
   } catch (err) {
     const timedOut = err?.name === 'TimeoutError' || err?.name === 'AbortError'
     return {
       status: 'unverified',
-      problem: timedOut ? 'הבדיקה לא הסתיימה בזמן' : 'לא הצלחנו להתחבר לאתר הספק',
+      problem: timedOut ? 'אתר הספק לא ענה בזמן' : 'לא הצלחנו להתחבר לאתר הספק',
       httpStatus: null,
     }
+  }
+}
+
+async function checkOnce(url) {
+  const direct = await directCheck(url)
+  if (direct.status !== 'unverified') return direct
+
+  // Blocked, timed out or unreachable — try the scraping service, and say why when it fails too.
+  const scraped = await scrapePage(url)
+  if (scraped.html) {
+    return { ...classifyResponse({ status: 200, finalUrl: url, originalUrl: url, html: scraped.html }), httpStatus: direct.httpStatus }
+  }
+  if (scraped.targetStatus) {
+    return { status: 'broken', problem: `השרת החזיר שגיאה ${scraped.targetStatus}`, httpStatus: scraped.targetStatus }
+  }
+  return {
+    status: 'unverified',
+    problem: [direct.problem, scraped.reason].filter(Boolean).join(' · ') || 'הבדיקה לא הצליחה מסיבה לא ידועה',
+    httpStatus: direct.httpStatus,
   }
 }
 

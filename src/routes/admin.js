@@ -18,6 +18,7 @@ import {
   sendLinkReport,
   startRun,
   checkLink,
+  nextStatus,
 } from '../lib/linkCheck.js'
 import { autoFixBrokenLinks, suggestReplacements } from '../lib/linkSuggest.js'
 
@@ -683,15 +684,17 @@ router.post(
   route(async (req, res) => {
     const db = getAdmin()
     const row = unwrap(await db.from('product_link_checks').select('*').eq('id', req.params.id).single())
-    const result = await checkLink(row.url, { delay: 1500 })
+    // The admin asked for this one: use every way we have to reach the page.
+    const result = await checkLink(row.url, { delay: 1500, thorough: true })
     const now = new Date().toISOString()
+    const status = nextStatus(row, result)
     unwrap(
       await db
         .from('product_link_checks')
         .update({
-          status: result.status,
+          status,
           http_status: result.httpStatus,
-          problem: result.problem,
+          problem: status === 'ok' ? '' : result.problem,
           last_checked_at: now,
           consecutive_failures: result.status === 'broken' ? row.consecutive_failures + 1 : 0,
           first_failed_at: result.status === 'broken' ? row.first_failed_at || now : null,
@@ -699,7 +702,36 @@ router.post(
         // Same link, same result — update every package that uses it.
         .eq('url', row.url),
     )
-    res.json({ result })
+    res.json({ result, status })
+  }),
+)
+
+/**
+ * The admin opened the link and saw the product: mark it working in every
+ * package that uses it. Later automatic checks that are merely blocked keep it
+ * "ok"; only a clear failure (404, product removed) changes it again.
+ */
+router.post(
+  '/links/:id/verify',
+  route(async (req, res) => {
+    const db = getAdmin()
+    const row = unwrap(await db.from('product_link_checks').select('url').eq('id', req.params.id).single())
+    const now = new Date().toISOString()
+    unwrap(
+      await db
+        .from('product_link_checks')
+        .update({
+          status: 'ok',
+          problem: '',
+          http_status: null,
+          consecutive_failures: 0,
+          first_failed_at: null,
+          handled_at: null,
+          last_checked_at: now,
+        })
+        .eq('url', row.url),
+    )
+    res.json({ ok: true })
   }),
 )
 

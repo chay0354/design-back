@@ -116,3 +116,20 @@ test('a store 403 through the scraping service is not reported as out of credits
     delete process.env.SCRAPINGBEE_API_KEY
   }
 })
+
+test('a blocked check never overturns a link known to work', async () => {
+  const { nextStatus } = await import('../src/lib/linkCheck.js')
+  const unverified = { status: 'unverified' }
+  assert.equal(nextStatus({ status: 'ok', last_checked_at: '2026-11-01' }, unverified), 'ok')
+  assert.equal(nextStatus({ status: 'ok', last_checked_at: null }, unverified), 'unverified')
+  assert.equal(nextStatus({ status: 'broken' }, unverified), 'broken')
+  assert.equal(nextStatus({ status: 'ok', last_checked_at: '2026-11-01' }, { status: 'broken' }), 'broken')
+  assert.equal(nextStatus({ status: 'unverified' }, { status: 'ok' }), 'ok')
+})
+
+test('a rendered AliExpress page without og:title is verified by its product name', () => {
+  const html = bigPage('<title>Wooden toy shelf for kids room - AliExpress 1503</title>')
+  assert.equal(classifyResponse({ status: 200, finalUrl: item, originalUrl: item, html }).status, 'ok')
+  const subject = bigPage('<script>{"subject":"Kids night lamp"}</script>')
+  assert.equal(classifyResponse({ status: 200, finalUrl: item, originalUrl: item, html: subject }).status, 'ok')
+})

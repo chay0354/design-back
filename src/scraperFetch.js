@@ -35,19 +35,20 @@ function reasonForStatus(status, body = '') {
 /** Key or credit problems: retrying (or stealth mode) will not help. */
 const isAccountProblem = (status, reason) => status === 401 || status === 402 || /קרדיטים/.test(reason)
 
+const MODES = {
+  // Cheap first try: residential proxy, no browser.
+  premium: { premium_proxy: 'true', render_js: 'false', country_code: 'us' },
+  // Strong bot protection (AliExpress shows a captcha to plain proxies): stealth browser.
+  stealth: { stealth_proxy: 'true', render_js: 'true', country_code: 'us' },
+  // Last resort for the admin's manual re-check: an Israeli stealth browser that waits for the page.
+  'stealth-il': { stealth_proxy: 'true', render_js: 'true', country_code: 'il', wait: '2500' },
+}
+
 async function scrapeOnce(apiKey, pageUrl, mode) {
   const proxyUrl = new URL(SCRAPINGBEE_URL)
   proxyUrl.searchParams.set('api_key', apiKey)
   proxyUrl.searchParams.set('url', pageUrl)
-  proxyUrl.searchParams.set('country_code', 'us')
-  if (mode === 'stealth') {
-    // For sites with strong bot protection (AliExpress shows a captcha to plain proxies).
-    proxyUrl.searchParams.set('stealth_proxy', 'true')
-    proxyUrl.searchParams.set('render_js', 'true')
-  } else {
-    proxyUrl.searchParams.set('premium_proxy', 'true')
-    proxyUrl.searchParams.set('render_js', 'false')
-  }
+  for (const [key, value] of Object.entries(MODES[mode])) proxyUrl.searchParams.set(key, value)
   const response = await fetch(proxyUrl, { redirect: 'follow', signal: AbortSignal.timeout(SCRAPE_TIMEOUT_MS) })
   const body = await response.text()
   // ScrapingBee passes the store's own 404/410 through: the page is really gone.
@@ -64,23 +65,37 @@ async function scrapeOnce(apiKey, pageUrl, mode) {
  * the page comes back blocked. Never hangs: each attempt has a time limit.
  * Returns the HTML (or null) and, when it failed, why.
  */
-export async function scrapePage(pageUrl, { allowStealth = true } = {}) {
+export async function scrapePage(pageUrl, { allowStealth = true, thorough = false, deadline = Infinity, modes: onlyModes } = {}) {
   const apiKey = process.env.SCRAPINGBEE_API_KEY
   if (!apiKey) return { html: null, reason: 'שירות הסריקה (ScrapingBee) לא מוגדר בשרת', attempts: [] }
 
+  const modes = onlyModes || (!allowStealth ? ['premium'] : thorough ? ['premium', 'stealth', 'stealth-il'] : ['premium', 'stealth'])
   const attempts = []
-  for (const mode of allowStealth ? ['premium', 'stealth'] : ['premium']) {
-    try {
-      const result = await scrapeOnce(apiKey, pageUrl, mode)
-      attempts.push({ mode, status: result.status, reason: result.reason })
-      if (result.html) return { html: result.html, reason: '', attempts }
-      // The store says the page does not exist: no point retrying.
-      if (result.targetStatus) return { html: null, reason: result.reason, attempts, targetStatus: result.targetStatus }
-      // Key or credit problems will not get better in stealth mode.
-      if (isAccountProblem(result.status, result.reason)) return { html: null, reason: result.reason, attempts }
-    } catch (err) {
-      const timedOut = err?.name === 'TimeoutError' || err?.name === 'AbortError'
-      attempts.push({ mode, status: null, reason: timedOut ? 'פג הזמן' : 'שגיאת חיבור' })
+  for (const mode of modes) {
+    for (let tryNo = 0; tryNo < 2; tryNo += 1) {
+      // Stay inside the serverless time limit: skip attempts that could not finish.
+      if (Date.now() + SCRAPE_TIMEOUT_MS > deadline) {
+        attempts.push({ mode, status: null, reason: 'דילגנו — נגמר זמן הבדיקה' })
+        break
+      }
+      try {
+        const result = await scrapeOnce(apiKey, pageUrl, mode)
+        attempts.push({ mode, status: result.status, reason: result.reason })
+        if (result.html) return { html: result.html, reason: '', attempts }
+        // The store says the page does not exist: no point retrying.
+        if (result.targetStatus) return { html: null, reason: result.reason, attempts, targetStatus: result.targetStatus }
+        // Key or credit problems will not get better in stealth mode.
+        if (isAccountProblem(result.status, result.reason)) return { html: null, reason: result.reason, attempts }
+        // Too many parallel requests: wait a moment and try the same mode once more.
+        if (result.status === 429 && tryNo === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 3000))
+          continue
+        }
+      } catch (err) {
+        const timedOut = err?.name === 'TimeoutError' || err?.name === 'AbortError'
+        attempts.push({ mode, status: null, reason: timedOut ? 'פג הזמן' : 'שגיאת חיבור' })
+      }
+      break
     }
   }
   return { html: null, reason: attempts[attempts.length - 1]?.reason || 'שירות הסריקה לא הצליח', attempts }

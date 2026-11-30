@@ -64,6 +64,11 @@ export function classifyResponse({ status, finalUrl, originalUrl, html }) {
       const ogTitle = page.match(/property=["']og:title["']\s+content=["']([^"']*)["']/i)
       // A live product page always has a title; a removed one has an empty one.
       if (ogTitle && ogTitle[1].trim()) return { status: 'ok', problem: '' }
+      // Pages rendered in a browser sometimes drop og:title but keep the product name.
+      const subject = page.match(/"subject"\s*:\s*"([^"]{3,})"/)
+      const title = page.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1]?.trim() || ''
+      const realTitle = title.length > 15 && !/^(aliexpress|עליאקספרס)\b[^|]*$/i.test(title) && !/captcha|verify|punish/i.test(title)
+      if (!ogTitle && (subject || realTitle) && !isBlockedHtml(page)) return { status: 'ok', problem: '' }
       if (ogTitle && !isBlockedHtml(page)) {
         return { status: 'broken', problem: 'המוצר אינו זמין יותר אצל הספק' }
       }
@@ -101,29 +106,47 @@ async function directCheck(url) {
   }
 }
 
-async function checkOnce(url) {
+/** The same AliExpress product on the global site (often less protected than he./ru./…). */
+function aliexpressAlternate(url) {
+  const id = url.match(PRODUCT_ID_RE)?.[1]
+  if (!id || !/aliexpress\./i.test(url)) return null
+  const alternate = `https://www.aliexpress.com/item/${id}.html`
+  return url.startsWith(alternate) ? null : alternate
+}
+
+async function checkOnce(url, { thorough = false } = {}) {
   const direct = await directCheck(url)
   if (direct.status !== 'unverified') return direct
 
   // Blocked, timed out or unreachable — try the scraping service, and say why when it fails too.
-  const scraped = await scrapePage(url)
-  if (scraped.html) {
-    return { ...classifyResponse({ status: 200, finalUrl: url, originalUrl: url, html: scraped.html }), httpStatus: direct.httpStatus }
-  }
-  if (scraped.targetStatus) {
-    return { status: 'broken', problem: `השרת החזיר שגיאה ${scraped.targetStatus}`, httpStatus: scraped.targetStatus }
+  // The admin's deep re-check: every mode for the link, then the global AliExpress page — within ~100s.
+  const deadline = thorough ? Date.now() + 85000 : Infinity
+  const candidates = thorough
+    ? [{ url, modes: ['premium', 'stealth', 'stealth-il'] }, { url: aliexpressAlternate(url), modes: ['stealth'] }].filter((c) => c.url)
+    : [{ url }]
+  let reason = ''
+  for (const { url: candidate, modes } of candidates) {
+    const scraped = await scrapePage(candidate, { thorough, deadline, modes })
+    if (scraped.html) {
+      return { ...classifyResponse({ status: 200, finalUrl: candidate, originalUrl: url, html: scraped.html }), httpStatus: direct.httpStatus }
+    }
+    if (scraped.targetStatus) {
+      return { status: 'broken', problem: `השרת החזיר שגיאה ${scraped.targetStatus}`, httpStatus: scraped.targetStatus }
+    }
+    reason = scraped.reason
   }
   return {
     status: 'unverified',
-    problem: [direct.problem, scraped.reason].filter(Boolean).join(' · ') || 'הבדיקה לא הצליחה מסיבה לא ידועה',
+    problem: [direct.problem, reason].filter(Boolean).join(' · ') || 'הבדיקה לא הצליחה מסיבה לא ידועה',
     httpStatus: direct.httpStatus,
   }
 }
 
 /** Checks a link, and re-checks before ever calling it broken. */
-export async function checkLink(url, { delay = RECHECK_DELAY_MS } = {}) {
-  const first = await checkOnce(url)
-  if (first.status !== 'broken') return first
+export async function checkLink(url, { delay = RECHECK_DELAY_MS, thorough = false } = {}) {
+  const first = await checkOnce(url, { thorough })
+  // A deep check already tried every route; a second pass would not fit the time limit.
+  if (first.status !== 'broken' || thorough) return first
   await new Promise((resolve) => setTimeout(resolve, delay))
   const second = await checkOnce(url)
   return second.status === 'broken' ? second : { ...second, status: second.status === 'ok' ? 'ok' : 'unverified' }
@@ -174,6 +197,18 @@ export async function syncLinks() {
     unwrap(await db.from('product_link_checks').delete().in('id', stale.slice(i, i + 200)))
   }
   return current.length
+}
+
+/**
+ * The status to store. An inconclusive check never overturns what we already
+ * know: a link confirmed working (automatically or by the admin) stays "ok",
+ * and a known break stays "broken". Only a clear result changes the status.
+ */
+export function nextStatus(row, result) {
+  if (result.status !== 'unverified') return result.status
+  if (row.status === 'broken') return 'broken'
+  if (row.status === 'ok' && row.last_checked_at) return 'ok'
+  return 'unverified'
 }
 
 function firstFailedAt(row, result, now) {
@@ -252,9 +287,9 @@ export async function processRun(run, { budgetMs = 45000 } = {}) {
           await db
             .from('product_link_checks')
             .update({
-              status: result.status === 'unverified' && row.status === 'broken' ? 'broken' : result.status,
+              status: nextStatus(row, result),
               http_status: result.httpStatus,
-              problem: result.problem,
+              problem: nextStatus(row, result) === 'ok' ? '' : result.problem,
               consecutive_failures: failures,
               first_failed_at: firstFailedAt(row, result, now),
               handled_at: result.status === 'ok' ? null : row.handled_at,

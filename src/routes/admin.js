@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { requireAdmin } from '../lib/auth.js'
-import { isBlockedHtml, scrapePage } from '../scraperFetch.js'
+import { getScrapingUsage, isBlockedHtml, scrapePage } from '../scraperFetch.js'
 import { fetchAll, getAdmin, unwrap } from '../lib/supabaseAdmin.js'
 import { HttpError, isEmail, optionalNumber, parseDateRange, requireString, route } from '../lib/http.js'
 import { normalizeCode, slugify, randomCode } from '../lib/codes.js'
@@ -618,7 +618,7 @@ router.get(
     const activeRun = unwrap(
       await getAdmin().from('link_check_runs').select('*').is('finished_at', null).limit(1).maybeSingle(),
     )
-    res.json({ links, counts: await linkCounts(), lastRun: await lastFinishedRun(), activeRun })
+    res.json({ links, counts: await linkCounts(), lastRun: await lastFinishedRun(), activeRun, scraping: await getScrapingUsage() })
   }),
 )
 

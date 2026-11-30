@@ -8,6 +8,7 @@ import {
   resolveProductLink,
 } from './productImage.js'
 import { HttpError } from './lib/http.js'
+import { getScrapingUsage } from './scraperFetch.js'
 import checkoutRoutes from './routes/checkout.js'
 import voucherRoutes, { shareRouter } from './routes/vouchers.js'
 import trackingRoutes from './routes/tracking.js'
@@ -136,9 +137,13 @@ app.get('/api/health', async (_req, res) => {
   try {
     const supabase = getSupabase()
     const { error } = await supabase.auth.getSession()
+    // Status only (no numbers or keys), so a deploy can be checked from outside.
+    const scraping = (await getScrapingUsage()).state
     res.json({
       ok: !error,
       supabase: error ? `error: ${error.message}` : 'connected',
+      version: (process.env.VERCEL_GIT_COMMIT_SHA || 'local').slice(0, 7),
+      scraping,
     })
   } catch (err) {
     res.status(500).json({ ok: false, supabase: String(err) })

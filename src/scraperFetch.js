@@ -65,3 +65,32 @@ export async function scrapePage(pageUrl, { allowStealth = true } = {}) {
 export async function fetchHtmlViaScrapingBee(pageUrl) {
   return (await scrapePage(pageUrl)).html
 }
+
+/**
+ * ScrapingBee account status from its usage endpoint (does not use credits).
+ * state: ok | no_credits | invalid_key | not_configured | unreachable
+ */
+export async function getScrapingUsage() {
+  const apiKey = process.env.SCRAPINGBEE_API_KEY
+  if (!apiKey) return { state: 'not_configured' }
+  try {
+    const url = new URL('https://app.scrapingbee.com/api/v1/usage')
+    url.searchParams.set('api_key', apiKey)
+    const response = await fetch(url, { signal: AbortSignal.timeout(10000) })
+    if (response.status === 401 || response.status === 403) return { state: 'invalid_key' }
+    if (!response.ok) return { state: 'unreachable', status: response.status }
+    const usage = await response.json()
+    const max = Number(usage.max_api_credit) || 0
+    const used = Number(usage.used_api_credit) || 0
+    const remaining = Math.max(0, max - used)
+    return {
+      state: remaining > 0 ? 'ok' : 'no_credits',
+      remaining,
+      max,
+      renewalDate: usage.renewal_subscription_date || null,
+      concurrency: Number(usage.max_concurrency) || null,
+    }
+  } catch {
+    return { state: 'unreachable' }
+  }
+}

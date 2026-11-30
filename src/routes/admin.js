@@ -665,11 +665,14 @@ router.post(
   '/links/:id/handled',
   route(async (req, res) => {
     const handled = req.body?.handled !== false
+    const db = getAdmin()
+    const row = unwrap(await db.from('product_link_checks').select('url').eq('id', req.params.id).single())
+    // A link is the same product everywhere it is used, so it is handled everywhere.
     unwrap(
-      await getAdmin()
+      await db
         .from('product_link_checks')
         .update({ handled_at: handled ? new Date().toISOString() : null })
-        .eq('id', req.params.id),
+        .eq('url', row.url),
     )
     res.json({ ok: true })
   }),
@@ -693,7 +696,8 @@ router.post(
           consecutive_failures: result.status === 'broken' ? row.consecutive_failures + 1 : 0,
           first_failed_at: result.status === 'broken' ? row.first_failed_at || now : null,
         })
-        .eq('id', row.id),
+        // Same link, same result — update every package that uses it.
+        .eq('url', row.url),
     )
     res.json({ result })
   }),

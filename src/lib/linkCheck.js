@@ -290,31 +290,62 @@ export async function linkCounts() {
   return counts
 }
 
+/** Broken links grouped by URL: one entry per product link, with the packages that use it. */
+export function groupLinksByUrl(rows) {
+  const groups = new Map()
+  for (const row of rows) {
+    if (!groups.has(row.url)) groups.set(row.url, { url: row.url, problem: row.problem, items: new Set(), packages: [] })
+    const group = groups.get(row.url)
+    if (row.item_name) group.items.add(row.item_name)
+    group.packages.push(row.package_name)
+    if (!group.problem && row.problem) group.problem = row.problem
+  }
+  return [...groups.values()]
+    .map((g) => ({ ...g, items: [...g.items] }))
+    .sort((x, y) => y.packages.length - x.packages.length)
+}
+
+/** Counts per unique link (a link used by 24 packages counts once); the worst status wins. */
+export function uniqueLinkCounts(rows) {
+  const rank = { broken: 3, unverified: 2, ok: 1 }
+  const byUrl = new Map()
+  for (const row of rows) {
+    const current = byUrl.get(row.url)
+    if (!current || rank[row.status] > rank[current]) byUrl.set(row.url, row.status)
+  }
+  const counts = { ok: 0, broken: 0, unverified: 0, total: byUrl.size }
+  for (const status of byUrl.values()) counts[status] += 1
+  return counts
+}
+
 export async function sendLinkReport(run) {
-  const broken = await fetchAll('product_link_checks', (q) =>
-    q.select('*').eq('status', 'broken').order('package_name'),
-  )
+  const allRows = await fetchAll('product_link_checks', (q) => q.select('url, status, problem, item_name, package_name'))
+  const groups = groupLinksByUrl(allRows.filter((row) => row.status === 'broken'))
+  const counts = uniqueLinkCounts(allRows)
   const to = (process.env.ADMIN_EMAIL || '').split(',').map((s) => s.trim()).filter(Boolean)
   if (to.length === 0) return { sent: false, reason: 'ADMIN_EMAIL not set' }
 
-  const rows = broken
-    .map(
-      (row) => `<tr>
-<td style="padding:6px;border-bottom:1px solid #EEE;">${escapeHtml(row.package_name)}</td>
-<td style="padding:6px;border-bottom:1px solid #EEE;">${escapeHtml(row.category)}</td>
-<td style="padding:6px;border-bottom:1px solid #EEE;">${escapeHtml(row.item_name)}</td>
-<td style="padding:6px;border-bottom:1px solid #EEE;"><a href="${escapeHtml(row.url)}">קישור</a></td>
-<td style="padding:6px;border-bottom:1px solid #EEE;">${escapeHtml(row.problem)}</td></tr>`,
-    )
+  const cell = 'padding:6px;border-bottom:1px solid #EEE;vertical-align:top;'
+  const rows = groups
+    .map((group) => {
+      const shown = group.packages.slice(0, 3).map(escapeHtml).join('<br>')
+      const more = group.packages.length > 3 ? `<br><span style="color:#8A847C;">ועוד ${group.packages.length - 3}</span>` : ''
+      return `<tr>
+<td style="${cell}">${escapeHtml(group.items.join(' / ') || 'מוצר ללא שם')}</td>
+<td style="${cell}"><a href="${escapeHtml(group.url)}">קישור</a></td>
+<td style="${cell}">${group.packages.length}</td>
+<td style="${cell}font-size:12px;">${shown}${more}</td>
+<td style="${cell}">${escapeHtml(group.problem)}</td></tr>`
+    })
     .join('')
 
   const inner = `
 <p style="font-size:20px;margin:0 0 12px;">דוח קישורים שבועי</p>
-<p style="margin:0 0 12px;">נבדקו ${run.total_links} קישורים: ${run.ok_count} תקינים, ${run.broken_count} שבורים, ${run.unverified_count} שלא ניתן היה לאמת.</p>
+<p style="margin:0 0 12px;">נבדקו ${counts.total} קישורים שונים (בשימוש ב-${allRows.length} מקומות בחבילות): ${counts.ok} תקינים, ${counts.broken} שבורים, ${counts.unverified} שלא ניתן היה לאמת.</p>
 ${
-  broken.length
+  groups.length
     ? `<table width="100%" cellpadding="0" cellspacing="0" style="font-size:13px;border-collapse:collapse;">
-<tr style="background:#F7F4EF;"><th style="padding:6px;text-align:right;">חבילה</th><th style="padding:6px;text-align:right;">קטגוריה</th><th style="padding:6px;text-align:right;">מוצר</th><th style="padding:6px;text-align:right;">קישור</th><th style="padding:6px;text-align:right;">תקלה</th></tr>
+<tr style="background:#F7F4EF;"><th style="padding:6px;text-align:right;">מוצר</th><th style="padding:6px;text-align:right;">קישור</th><th style="padding:6px;text-align:right;">חבילות</th><th style="padding:6px;text-align:right;">בחבילות</th><th style="padding:6px;text-align:right;">תקלה</th></tr>
 ${rows}</table>`
     : '<p>לא נמצאו קישורים שבורים השבוע 🎉</p>'
 }
@@ -322,9 +353,9 @@ ${button(`${siteUrl()}/admin?tab=links`, 'לניהול הקישורים')}`
 
   const result = await sendEmail({
     to,
-    subject: broken.length ? `נמצאו ${broken.length} קישורים שבורים — Petite Dreams` : 'כל הקישורים תקינים — Petite Dreams',
+    subject: groups.length ? `נמצאו ${groups.length} קישורים שבורים — Petite Dreams` : 'כל הקישורים תקינים — Petite Dreams',
     html: layout(inner),
-    text: `נבדקו ${run.total_links} קישורים. שבורים: ${broken.length}. ${siteUrl()}/admin?tab=links`,
+    text: `נבדקו ${counts.total} קישורים שונים. שבורים: ${groups.length}. ${siteUrl()}/admin?tab=links`,
   })
   if (result.sent) {
     unwrap(

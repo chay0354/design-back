@@ -50,3 +50,30 @@ test('AliExpress page with an empty og:title is a removed product', () => {
   const html = bigPage(`<meta property="og:title" content="" />${i18n}`)
   assert.equal(classifyResponse({ status: 200, finalUrl: item, originalUrl: item, html }).status, 'broken')
 })
+
+import { groupLinksByUrl, uniqueLinkCounts } from '../src/lib/linkCheck.js'
+
+test('a link used by many packages is one entry, with its packages', () => {
+  const rows = [
+    { url: 'https://a', status: 'broken', problem: '404', item_name: 'מנורה', package_name: 'ספארי · חמים' },
+    { url: 'https://a', status: 'broken', problem: '404', item_name: 'מנורה', package_name: 'ספארי · אפורים' },
+    { url: 'https://a', status: 'broken', problem: '404', item_name: 'מנורת לילה', package_name: 'חלל · כחולים' },
+    { url: 'https://b', status: 'broken', problem: 'removed', item_name: 'שטיח', package_name: 'חלל · כחולים' },
+  ]
+  const groups = groupLinksByUrl(rows)
+  assert.equal(groups.length, 2)
+  assert.equal(groups[0].url, 'https://a')
+  assert.equal(groups[0].packages.length, 3)
+  assert.deepEqual(groups[0].items, ['מנורה', 'מנורת לילה'])
+})
+
+test('counts are per unique link and the worst status wins', () => {
+  const counts = uniqueLinkCounts([
+    { url: 'https://a', status: 'ok' },
+    { url: 'https://a', status: 'broken' },
+    { url: 'https://b', status: 'unverified' },
+    { url: 'https://b', status: 'ok' },
+    { url: 'https://c', status: 'ok' },
+  ])
+  assert.deepEqual(counts, { ok: 1, broken: 1, unverified: 1, total: 3 })
+})

@@ -1,5 +1,7 @@
 import { extractImageFromHtml, fetchPageHtml, resolveItemIdFromRedirect } from '../productImage.js'
+import crypto from 'node:crypto'
 import { geminiConfigured, geminiJson } from './gemini.js'
+import { getAdmin } from './supabaseAdmin.js'
 
 /**
  * Product details from a shop link (admin › "הדבקת לינקים"): name, image, price,
@@ -131,4 +133,36 @@ export async function inspectProducts(urls) {
   )
   const names = await suggestNames(results)
   return results.map((r, i) => ({ ...r, suggestedName: names[i].name, suggestedSection: names[i].section }))
+}
+
+/** All product images on the page (AliExpress image list, og:image), up to 12. */
+export async function productGallery(url) {
+  const page = await fetchPageHtml(url)
+  const html = page.html
+  const images = new Set()
+  const list = html.match(/"imagePathList"\s*:\s*\[([^\]]+)\]/)?.[1]
+  if (list) for (const m of list.matchAll(/"([^"]+)"/g)) images.add(m[1].startsWith('//') ? `https:${m[1]}` : m[1])
+  const og = extractImageFromHtml(html)
+  if (og) images.add(og)
+  return [...images].filter((u) => /^https?:\/\//.test(u)).slice(0, 12)
+}
+
+/**
+ * Saves a product image in the site's storage (package-images/products/…), so
+ * the product keeps its picture even if the shop page disappears.
+ */
+export async function storeProductImage(url) {
+  if (/\/storage\/v1\/object\/public\/package-images\//.test(url)) return url
+  const res = await fetch(url, { signal: AbortSignal.timeout(15000) })
+  if (!res.ok) throw new Error(`לא הצלחנו להוריד את התמונה (${res.status})`)
+  const type = (res.headers.get('content-type') || '').split(';')[0].trim()
+  if (!/^image\/(jpeg|png|webp|avif)$/.test(type)) throw new Error('הקובץ אינו תמונה נתמכת')
+  const buffer = Buffer.from(await res.arrayBuffer())
+  if (buffer.length > 8 * 1024 * 1024) throw new Error('התמונה גדולה מדי')
+  const ext = type === 'image/png' ? 'png' : type === 'image/webp' ? 'webp' : type === 'image/avif' ? 'avif' : 'jpg'
+  const path = `products/${crypto.createHash('sha1').update(url).digest('hex')}.${ext}`
+  const storage = getAdmin().storage.from('package-images')
+  const { error } = await storage.upload(path, buffer, { contentType: type, upsert: true })
+  if (error) throw error
+  return storage.getPublicUrl(path).data.publicUrl
 }

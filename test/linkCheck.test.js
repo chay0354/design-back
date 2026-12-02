@@ -149,3 +149,25 @@ test('a sold-out product is reported as out of stock, not as a dead link', () =>
   const live = bigPage('<meta property="og:title" content="Lamp"><script>{"totalAvailQuantity":12}</script>')
   assert.equal(classifyResponse({ status: 200, finalUrl: item, originalUrl: item, html: live }).status, 'ok')
 })
+
+test('Israel shipping and the chosen variant are checked on live AliExpress pages', async () => {
+  const { selectedSkuId } = await import('../src/lib/linkCheck.js')
+  const withSku = `${item}?skuId=12000048591918557`
+  const title = '<meta property="og:title" content="Lamp">'
+  const ships = bigPage(`${title}<script>{"skuId":12000048591918557,"skuVal":{"availQuantity":5},"deliveryDayMin":7,"deliveryDayMax":14,"freeShipping":true}</script>`)
+  const ok = classifyResponse({ status: 200, finalUrl: withSku, originalUrl: withSku, html: ships })
+  assert.equal(ok.status, 'ok')
+  assert.deepEqual(ok.details, { variant: 'ok', shipping: 'ok', shippingCost: 'משלוח חינם', delivery: '7–14 ימים' })
+
+  const variantGone = bigPage(`${title}<script>{"skuId":12000048591918557,"skuVal":{"availQuantity":0}}</script>`)
+  assert.equal(classifyResponse({ status: 200, finalUrl: withSku, originalUrl: withSku, html: variantGone }).problem, 'הגוון או הדגם שנבחר אינו זמין')
+
+  const noShip = bigPage(`${title}<div>This product can't be shipped to your address</div>`)
+  assert.equal(classifyResponse({ status: 200, finalUrl: item, originalUrl: item, html: noShip }).problem, 'לא זמין למשלוח לישראל')
+
+  // Unknown shipping is not a problem by itself.
+  const unknown = classifyResponse({ status: 200, finalUrl: item, originalUrl: item, html: bigPage(title) })
+  assert.equal(unknown.status, 'ok')
+  assert.equal(unknown.details.shipping, 'unknown')
+  assert.equal(selectedSkuId('https://he.aliexpress.com/item/1.html?pdp_npi=6%40dis%21ILS%2112.91%21%21%21%2112000048591918557%21sea'), '12000048591918557')
+})

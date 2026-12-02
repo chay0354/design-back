@@ -86,3 +86,12 @@ test('AliExpress search page is parsed into item urls and titles', () => {
   assert.equal(hits[0].url, 'https://www.aliexpress.com/item/3256813317013366.html')
   assert.equal(hits[0].title, 'Basket A & B')
 })
+
+test('alternatives: a proven product beats a 5-star rating from a handful of orders', async () => {
+  const { weightedScore } = await import('../src/lib/linkSuggest.js')
+  const proven = weightedScore({ matchScore: 85, rating: 4.7, sold: 5000, shipping: 'ok', price: '30' }, 30)
+  const lucky = weightedScore({ matchScore: 85, rating: 5, sold: 2, shipping: 'ok', price: '30' }, 30)
+  const noShip = weightedScore({ matchScore: 85, rating: 4.7, sold: 5000, shipping: 'none', price: '30' }, 30)
+  assert.ok(proven > lucky)
+  assert.ok(proven > noShip)
+})

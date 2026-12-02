@@ -1,4 +1,5 @@
 import { mapRowItems } from './affiliate/apply.js'
+import { convertLinks } from './affiliate/index.js'
 import { geminiConfigured, geminiJson, imagePart } from './gemini.js'
 import { fetchAll, getAdmin, unwrap } from './supabaseAdmin.js'
 import { checkLink, replaceLinkInPackage } from './linkCheck.js'
@@ -19,7 +20,7 @@ import { fetchHtmlViaScrapingBee } from '../scraperFetch.js'
 
 const PRODUCT_ID_RE = /\/item\/(\d+)\.html/i
 const SCRAPINGBEE_GOOGLE = 'https://app.scrapingbee.com/api/v1/store/google'
-const MAX_WEB_RESULTS = 5
+const MAX_WEB_RESULTS = 10
 const MIN_NAME_SIMILARITY = 0.6
 const GENERIC_NAMES = new Set(['פריט לרכישה', 'פריט', 'מוצר', 'פריט חדש', 'דקורציה', 'item', 'product'])
 
@@ -108,9 +109,14 @@ export function parseAliExpressSearch(html) {
     seen.add(id)
     // The 3256… form of an id is the same product as 1005… — both open the item page.
     const title = chunk.slice(0, 4000).match(/"displayTitle":"((?:[^"\\]|\\.)*)"/)?.[1] || ''
-    let image = chunk.slice(0, 4000).match(/"imgUrl":"([^"]+)"/)?.[1] || ''
+    const head = chunk.slice(0, 6000)
+    let image = head.match(/"imgUrl":"([^"]+)"/)?.[1] || ''
     if (image.startsWith('//')) image = `https:${image}`
-    found.push({ url: `https://www.aliexpress.com/item/${id}.html`, title: title.replace(/\\u0026/g, '&'), image })
+    const rating = Number(head.match(/"(?:starRating|averageStar|evarageStar)"\s*:\s*"?([\d.]+)/)?.[1]) || null
+    const soldText = head.match(/"tradeDesc"\s*:\s*"([^"]+)"/)?.[1] || ''
+    const sold = soldText ? Number(soldText.replace(/[^\d]/g, '')) * (/k\+?/i.test(soldText) ? 1000 : 1) || null : null
+    const price = head.match(/"formattedPrice"\s*:\s*"([^"]+)"/)?.[1] || ''
+    found.push({ url: `https://www.aliexpress.com/item/${id}.html`, title: title.replace(/\\u0026/g, '&'), image, rating, sold, price })
     if (found.length >= MAX_WEB_RESULTS) break
   }
   return found
@@ -276,6 +282,43 @@ async function rankByMatch(original, candidates) {
 }
 
 const MIN_MATCH_SCORE = 60
+const MAX_ALTERNATIVES = 4
+
+/** A precise English search query for the same product, from its stored image and details. */
+async function searchQueryFromImage(original, fallback) {
+  if (!geminiConfigured() || !original.image) return fallback
+  const image = await thumbnail(original.image)
+  if (!image) return fallback
+  try {
+    const answer = await geminiJson([
+      {
+        text:
+          `Write a short AliExpress search query (English, 3–8 words) that finds this exact product: "${original.name}"${original.notes ? ` (${original.notes})` : ''}. ` +
+          'Describe product type, color, material and shape as seen in the image. Answer JSON: {"query":"..."}',
+      },
+      imagePart(image),
+    ])
+    return String(answer?.query || '').slice(0, 120) || fallback
+  } catch {
+    return fallback
+  }
+}
+
+/**
+ * One weighted score: design match first, then proven quality (rating backed by
+ * many orders — not one review), availability for Israel, price and affiliate.
+ */
+export function weightedScore(c, cheapest) {
+  const match = (c.matchScore ?? 60) / 100
+  const confidence = Math.min(1, Math.log10((c.sold || 0) + 1) / 3)
+  const rating = c.rating ? Math.max(0, Math.min(1, (c.rating - 3.5) / 1.5)) : 0.4
+  const quality = rating * (0.3 + 0.7 * confidence)
+  const availability = c.shipping === 'ok' ? 1 : c.shipping === 'none' ? 0 : 0.5
+  const priceValue = Number(String(c.price || '').replace(/[^\d.]/g, '')) || null
+  const price = priceValue && cheapest ? Math.min(1, cheapest / priceValue) : 0.5
+  const affiliate = c.affiliate === 'converted' ? 1 : 0
+  return Math.round((match * 0.45 + quality * 0.25 + availability * 0.15 + price * 0.1 + affiliate * 0.05) * 100)
+}
 
 /** Working replacement links for one broken link row. */
 export async function suggestReplacements(checkId) {
@@ -291,58 +334,68 @@ export async function suggestReplacements(checkId) {
 
   const original = await itemDetails(check)
   const notes = original.notes
-  const query = [isGenericName(check.item_name) ? '' : check.item_name, notes, isGenericName(check.item_name) ? check.category : '']
+  const textQuery = [isGenericName(check.item_name) ? '' : check.item_name, notes, isGenericName(check.item_name) ? check.category : '']
     .join(' ')
     .trim()
 
-  const candidates = [
-    ...urlVariants(check.url).map((url) => ({
-      url,
-      source: 'variant',
-      sourceLabel: 'אותו מוצר — ניסוח נקי של הקישור',
-      title: '',
-    })),
-    ...(
-      await rankByMatch(
-        { name: original.name, notes, image: original.image, category: check.category },
-        (await searchSupplier({ query, url: check.url })).slice(0, 8),
-      )
-    )
-      // A poor design match is worse than no suggestion.
-      .filter((hit) => !hit.match || hit.match.score >= MIN_MATCH_SCORE)
-      .map((hit) => ({
-        url: hit.url,
-        source: 'search',
-        sourceLabel: hit.match ? `מוצר אחר מאתר הספק · התאמה ${hit.match.score}% — ${hit.match.reason}` : 'מוצר אחר מחיפוש באתר הספק — כדאי לוודא שהוא מתאים לעיצוב',
-        title: hit.title,
-        image: hit.image || '',
-        matchScore: hit.match?.score ?? null,
-      })),
-  ]
-
-  const checked = await Promise.all(
-    candidates.map(async (candidate) => ({ candidate, result: await checkLink(candidate.url, { delay: 800 }) })),
-  )
-  for (const { candidate, result } of checked) {
-    // The original is known to be broken, so a variant is only worth offering once it really opens.
-    if (candidate.source !== 'variant' || result.status !== 'ok') continue
-    push({ ...candidate, verified: true })
+  // 1. The same product, cleaned link.
+  for (const url of urlVariants(check.url)) {
+    const result = await checkLink(url, { delay: 800 })
+    if (result.status === 'ok') push({ url, source: 'variant', sourceLabel: 'אותו מוצר — ניסוח נקי של הקישור', title: '', verified: true, details: result.details || null })
   }
 
-  for (const match of sameItemElsewhere(await workingRows(), check).slice(0, 3)) {
-    push({
-      url: match.url,
-      source: 'other-package',
-      sourceLabel: `אותו פריט בחבילה "${match.packageName}" — ייתכן שונה בצבע`,
-      title: match.itemName,
-      verified: true,
+  // 2. The same item still working in another package of the theme.
+  for (const match of sameItemElsewhere(await workingRows(), check).slice(0, 2)) {
+    push({ url: match.url, source: 'other-package', sourceLabel: `אותו פריט בחבילה "${match.packageName}" — ייתכן שונה בצבע`, title: match.itemName, verified: true })
+  }
+
+  // 3. Search by the stored image (the same product from other sellers first), then rank.
+  const query = await searchQueryFromImage({ name: original.name, notes, image: original.image }, textQuery)
+  const ranked = (await rankByMatch({ name: original.name, notes, image: original.image, category: check.category }, (await searchSupplier({ query, url: check.url })).slice(0, 10)))
+    .filter((hit) => !hit.match || hit.match.score >= MIN_MATCH_SCORE)
+    .sort((a, b) => (b.match?.score ?? 0) - (a.match?.score ?? 0))
+    .slice(0, 6)
+
+  // Check the best ones as a shopper in Israel: open, in stock, ships here, shipping cost and time.
+  const affiliate = ranked.length ? new Map((await convertLinks(ranked.map((h) => h.url)).catch(() => [])).map((r) => [r.url, r.status])) : new Map()
+  const enriched = []
+  for (const hit of ranked) {
+    const result = await checkLink(hit.url, { delay: 800 })
+    if (result.status === 'broken') continue // removed, out of stock, variant gone or no shipping to Israel
+    enriched.push({
+      url: hit.url,
+      source: 'search',
+      title: hit.title,
+      image: hit.image || '',
+      matchScore: hit.match?.score ?? null,
+      matchReason: hit.match?.reason ?? '',
+      rating: hit.rating ?? null,
+      sold: hit.sold ?? null,
+      price: hit.price || '',
+      shipping: result.details?.shipping || 'unknown',
+      shippingCost: result.details?.shippingCost || '',
+      delivery: result.details?.delivery || '',
+      affiliate: affiliate.get(hit.url) || null,
+      verified: result.status === 'ok',
     })
   }
-
-  for (const { candidate, result } of checked) {
-    if (candidate.source !== 'search' || result.status === 'broken') continue
-    push({ ...candidate, verified: result.status === 'ok' })
-  }
+  const prices = enriched.map((c) => Number(String(c.price).replace(/[^\d.]/g, ''))).filter((n) => n > 0)
+  const cheapest = prices.length ? Math.min(...prices) : null
+  enriched
+    .map((c) => ({ ...c, score: weightedScore(c, cheapest) }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, MAX_ALTERNATIVES)
+    .forEach((c) =>
+      push({
+        ...c,
+        sourceLabel:
+          c.matchScore && c.matchScore >= 90
+            ? `כנראה אותו מוצר אצל מוכר אחר · התאמה ${c.matchScore}%`
+            : c.matchScore
+              ? `מוצר דומה · התאמה ${c.matchScore}% — ${c.matchReason}`
+              : 'מוצר דומה מחיפוש — כדאי לוודא שהוא מתאים לעיצוב',
+      }),
+    )
 
   return { suggestions, original: { name: original.name, image: original.image, notes } }
 }

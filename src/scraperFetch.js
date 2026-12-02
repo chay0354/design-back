@@ -35,6 +35,13 @@ function reasonForStatus(status, body = '') {
 /** Key or credit problems: retrying (or stealth mode) will not help. */
 const isAccountProblem = (status, reason) => status === 401 || status === 402 || /קרדיטים/.test(reason)
 
+/**
+ * AliExpress decides stock, shipping and prices by the visitor's region: ask as a
+ * shopper in Israel, so "can't be shipped to Israel" is seen like a customer sees it.
+ */
+export const ALIEXPRESS_ISRAEL_COOKIE = 'aep_usuc_f=site%3Dglo%26c_tp%3DUSD%26region%3DIL%26b_locale%3Den_US'
+const isAliexpress = (url) => /aliexpress\./i.test(String(url || ''))
+
 const MODES = {
   // Cheap first try: residential proxy, no browser.
   premium: { premium_proxy: 'true', render_js: 'false', country_code: 'us' },
@@ -49,6 +56,7 @@ async function scrapeOnce(apiKey, pageUrl, mode) {
   proxyUrl.searchParams.set('api_key', apiKey)
   proxyUrl.searchParams.set('url', pageUrl)
   for (const [key, value] of Object.entries(MODES[mode])) proxyUrl.searchParams.set(key, value)
+  if (isAliexpress(pageUrl)) proxyUrl.searchParams.set('cookies', ALIEXPRESS_ISRAEL_COOKIE)
   const response = await fetch(proxyUrl, { redirect: 'follow', signal: AbortSignal.timeout(SCRAPE_TIMEOUT_MS) })
   const body = await response.text()
   // ScrapingBee passes the store's own 404/410 through: the page is really gone.

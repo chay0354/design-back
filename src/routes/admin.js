@@ -1,3 +1,4 @@
+import { purchaseCounts } from '../lib/purchases.js'
 import { DEFAULT_RENDER_PROMPT, DEFAULT_TEASER_PROMPT, generateDesignVariant, getAiSettings, saveAiSettings } from '../lib/aiDesign.js'
 import { isAllowedOrigin } from '../lib/origins.js'
 import { withoutTestOrders } from '../lib/testOrders.js'
@@ -5,7 +6,7 @@ import { logChange } from '../lib/changeLog.js'
 import { affiliateStatus, convertLinks } from '../lib/affiliate/index.js'
 import { aliexpressConfigured, listAliexpressOrders } from '../lib/affiliate/aliexpress.js'
 import { convertAllStoredLinks } from '../lib/affiliate/apply.js'
-import { inspectProducts } from '../lib/productInfo.js'
+import { inspectProducts, productGallery, storeProductImage } from '../lib/productInfo.js'
 import { classifyThemeImages } from '../lib/gemini.js'
 import { versionForPackageId } from '../lib/themeProducts.js'
 import { Router } from 'express'
@@ -29,6 +30,12 @@ import {
   startRun,
   checkLink,
   nextStatus,
+  updateCheckRow,
+  availabilityColumns,
+  watchedProducts,
+  checkWatchedProducts,
+  restoreWatched,
+  unwatch,
 } from '../lib/linkCheck.js'
 import { autoFixBrokenLinks, suggestReplacements } from '../lib/linkSuggest.js'
 
@@ -580,6 +587,7 @@ router.get(
       applicationGuides: await getSetting('application_guides'),
       packageMapping: await getSetting('package_mapping'),
       themeColorScales: await getSetting('theme_color_scales'),
+      linkAlerts: await getSetting('link_alerts'),
       defaults: DEFAULT_SETTINGS,
       emailConfigured: emailConfigured(),
       paymentProvider: (process.env.PAYMENT_PROVIDER || 'demo').toLowerCase(),
@@ -639,6 +647,9 @@ router.put(
       }))
       await setSetting('application_guides', guides)
     }
+    if (body.linkAlerts !== undefined) {
+      await setSetting('link_alerts', { email: body.linkAlerts?.email !== false })
+    }
     if (body.themeColorScales !== undefined) {
       await setSetting('theme_color_scales', cleanThemeColorScales(body.themeColorScales))
     }
@@ -672,25 +683,6 @@ router.get(
 )
 
 /** Starts (or continues) a manual check. The admin page calls it again while `remaining > 0`. */
-/** Paid purchases per package id, and per theme list (all colors and wall types of the theme). */
-async function purchaseCounts() {
-  const counts = new Map()
-  try {
-    const orders = await withoutTestOrders(await fetchAll('orders', (q) => q.select('id').eq('status', 'paid')))
-    const ids = orders.map((o) => o.id)
-    for (let i = 0; i < ids.length; i += 200) {
-      const items = await fetchAll('order_items', (q) => q.select('package_id').in('order_id', ids.slice(i, i + 200)))
-      for (const { package_id: packageId } of items) {
-        counts.set(packageId, (counts.get(packageId) || 0) + 1)
-        const version = versionForPackageId(packageId)
-        if (version) counts.set(version.rowId, (counts.get(version.rowId) || 0) + 1)
-      }
-    }
-  } catch {
-    // Without purchase data the list is still useful, just not prioritised.
-  }
-  return counts
-}
 
 // ---------------------------------------------------------------------------
 // AI visualizations and teasers (drafts for approval)
@@ -854,6 +846,23 @@ router.post(
   }),
 )
 
+/** The product's image gallery, to pick the image saved with a replacement. */
+router.get(
+  '/products/gallery',
+  route(async (req, res) => {
+    const url = requireString(req.query.url, 'url', { max: 2000 })
+    res.json({ images: await productGallery(url) })
+  }),
+)
+
+/** Copies a product image to the site's own storage (it keeps working if the shop removes it). */
+router.post(
+  '/products/store-image',
+  route(async (req, res) => {
+    res.json({ url: await storeProductImage(requireString(req.body?.url, 'url', { max: 2000 })) })
+  }),
+)
+
 /** AI suggestion of where each uploaded design image belongs (scale, teaser / render, wall type). */
 router.post(
   '/media/classify',
@@ -863,6 +872,37 @@ router.post(
     if (!images.length || !scales.length) throw new HttpError(400, 'חסרות תמונות או גוונים')
     const theme = requireString(req.body?.theme, 'theme', { max: 120 })
     res.json({ results: await classifyThemeImages({ theme, scales, images }) })
+  }),
+)
+
+/** Products replaced while temporarily unavailable, still followed. */
+router.get(
+  '/links/watched',
+  route(async (_req, res) => {
+    res.json({ watched: await watchedProducts() })
+  }),
+)
+
+router.post(
+  '/links/watched/check',
+  route(async (_req, res) => {
+    res.json({ watched: await checkWatchedProducts({ budgetMs: 80000 }) })
+  }),
+)
+
+/** Brings a product back into its packages (only when the admin asks). */
+router.post(
+  '/links/watched/restore',
+  route(async (req, res) => {
+    res.json({ result: await restoreWatched(requireString(req.body?.url, 'url', { max: 2000 })) })
+  }),
+)
+
+router.post(
+  '/links/watched/remove',
+  route(async (req, res) => {
+    await unwatch(requireString(req.body?.url, 'url', { max: 2000 }))
+    res.json({ ok: true })
   }),
 )
 
@@ -881,7 +921,8 @@ router.post(
     const url = requireString(req.body?.url, 'url', { max: 2000 })
     if (!/^https?:\/\//i.test(url)) throw new HttpError(400, 'קישור לא תקין')
     const everywhere = req.body?.everywhere === true
-    res.json({ result: await replaceLinkInPackage(req.params.id, url, { everywhere }) })
+    const image = typeof req.body?.image === 'string' && /^https?:\/\//.test(req.body.image) ? req.body.image : ''
+    res.json({ result: await replaceLinkInPackage(req.params.id, url, { everywhere, image }) })
   }),
 )
 
@@ -931,20 +972,24 @@ router.post(
     const result = await checkLink(row.url, { delay: 1500, thorough: true })
     const now = new Date().toISOString()
     const status = nextStatus(row, result)
-    unwrap(
-      await db
-        .from('product_link_checks')
-        .update({
+    const problem = status === 'ok' ? '' : result.problem
+    // Same link, same result — update every package that uses it.
+    const sameLink = unwrap(await db.from('product_link_checks').select('*').eq('url', row.url))
+    for (const other of sameLink) {
+      await updateCheckRow(
+        db,
+        other.id,
+        {
           status,
           http_status: result.httpStatus,
-          problem: status === 'ok' ? '' : result.problem,
+          problem,
           last_checked_at: now,
-          consecutive_failures: result.status === 'broken' ? row.consecutive_failures + 1 : 0,
-          first_failed_at: result.status === 'broken' ? row.first_failed_at || now : null,
-        })
-        // Same link, same result — update every package that uses it.
-        .eq('url', row.url),
-    )
+          consecutive_failures: result.status === 'broken' ? other.consecutive_failures + 1 : 0,
+          first_failed_at: result.status === 'broken' ? other.first_failed_at || now : null,
+        },
+        availabilityColumns(other, status, problem, result, now),
+      )
+    }
     res.json({ result, status })
   }),
 )

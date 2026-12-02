@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { route } from '../lib/http.js'
-import { lastFinishedRun, processRun, sendLinkReport, startRun, RUN_INTERVAL_DAYS } from '../lib/linkCheck.js'
+import { checkWatchedProducts, lastFinishedRun, processRun, sendLinkReport, startRun, RUN_INTERVAL_DAYS } from '../lib/linkCheck.js'
 import { getAdmin, unwrap } from '../lib/supabaseAdmin.js'
 import { siteUrl } from '../lib/email.js'
 
@@ -41,6 +41,8 @@ router.get(
     const result = await processRun(run, { budgetMs: 45000 })
 
     if (result.remaining === 0) {
+      // Products replaced while out of stock / not shipping: are they available again?
+      await checkWatchedProducts().catch(() => undefined)
       const report = await sendLinkReport(result.run)
       res.json({ done: true, run: result.run, report })
       return

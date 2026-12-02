@@ -27,6 +27,10 @@ export const DEFAULT_SETTINGS = {
   package_mapping: null,
   // Admin "חבילות ותוכן": color scales per theme ({ 'gender:age:themeId': ['warm-natural', ...] }). Public.
   theme_color_scales: {},
+  // Admin › קישורים: email the admin when a product changes status (broken, out of stock, no shipping to Israel…).
+  link_alerts: { email: true },
+  // Products replaced while temporarily unavailable — still checked, to offer bringing them back.
+  watched_products: [],
 }
 
 export async function getSetting(key) {

@@ -1,11 +1,11 @@
 import { HttpError } from './http.js'
 import { layoutSimilarity } from './imageSimilarity.js'
 import { ROOM_DRESSING_PROMPT } from './roomDressingPrompt.js'
+import { generateWithFallback } from './geminiModels.js'
 
-const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models'
 const MAX_PACKAGE_IMAGE_BYTES = 15 * 1024 * 1024
 
-export const DEFAULT_IMAGE_MODEL = 'gemini-3-pro-image'
+export const DEFAULT_IMAGE_MODEL = 'gemini-3-pro-image-preview'
 
 /** Splits a `data:image/...;base64,` URL into mime type and raw base64. */
 export function parseImageDataUrl(value) {
@@ -68,13 +68,9 @@ const RETRY_REMINDER =
 export async function generateRoomVisualization({ packageImage, roomImage, retry = false, timeoutMs = 80000 }) {
   const apiKey = process.env.GEMINI_API_KEY
   if (!apiKey) throw new HttpError(503, 'שירות ההדמיה עדיין לא הוגדר')
-  const model = process.env.GEMINI_IMAGE_MODEL || DEFAULT_IMAGE_MODEL
-
-  const res = await fetch(`${GEMINI_URL}/${model}:generateContent`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-    signal: AbortSignal.timeout(timeoutMs),
-    body: JSON.stringify({
+  const { json, model } = await generateWithFallback(
+    'image',
+    {
       contents: [
         {
           role: 'user',
@@ -89,19 +85,10 @@ export async function generateRoomVisualization({ packageImage, roomImage, retry
           ],
         },
       ],
-      generationConfig: { responseModalities: ['IMAGE'] },
-    }),
-  }).catch((err) => {
-    if (err?.name === 'TimeoutError') throw new HttpError(504, 'ההדמיה לקחה יותר מדי זמן, נסו שוב')
-    throw err
-  })
-
-  const json = await res.json().catch(() => ({}))
-  if (!res.ok) {
-    console.error('Gemini visualization failed', res.status, json?.error?.message)
-    if (res.status === 429) throw new HttpError(503, 'שירות ההדמיה עמוס כרגע, נסו שוב בעוד כמה דקות')
-    throw new HttpError(502, 'לא הצלחנו ליצור את ההדמיה, נסו שוב')
-  }
+      generationConfig: { responseModalities: ['TEXT', 'IMAGE'] },
+    },
+    { timeoutMs, timeoutMessage: 'ההדמיה לקחה יותר מדי זמן, נסו שוב', errorMessage: 'לא הצלחנו ליצור את ההדמיה, נסו שוב' },
+  )
 
   const parts = json.candidates?.[0]?.content?.parts || []
   const image = parts.find((part) => part.inlineData?.data)?.inlineData

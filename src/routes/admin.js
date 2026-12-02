@@ -40,6 +40,7 @@ import {
 } from '../lib/linkCheck.js'
 import { autoFixBrokenLinks, matchToVisualization, suggestReplacements } from '../lib/linkSuggest.js'
 import { attributeOrders } from '../lib/affiliate/attribution.js'
+import { checkGemini } from '../lib/geminiModels.js'
 
 
 const THEME_KEY_RE = /^(boy|girl|unisex):(0-2|3-5|6-10):[a-z0-9-]{1,60}$/
@@ -689,6 +690,14 @@ router.get(
 // ---------------------------------------------------------------------------
 // AI visualizations and teasers (drafts for approval)
 // ---------------------------------------------------------------------------
+
+/** Is the AI connected? Key, available models and a tiny live call. */
+router.get(
+  '/ai/check',
+  route(async (_req, res) => {
+    res.json(await checkGemini())
+  }),
+)
 
 router.get(
   '/ai/settings',

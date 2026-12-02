@@ -17,6 +17,7 @@ import cronRoutes from './routes/cron.js'
 import roomRoutes from './routes/rooms.js'
 import authRoutes from './routes/auth.js'
 import { isAllowedOrigin } from './lib/origins.js'
+import { aiState } from './lib/geminiModels.js'
 
 function getSupabase() {
   const supabaseUrl = process.env.SUPABASE_URL
@@ -141,11 +142,13 @@ app.get('/api/health', async (_req, res) => {
     const { error } = await supabase.auth.getSession()
     // Status only (no numbers or keys), so a deploy can be checked from outside.
     const scraping = (await getScrapingUsage()).state
+    const ai = await aiState()
     res.json({
       ok: !error,
       supabase: error ? `error: ${error.message}` : 'connected',
       version: (process.env.VERCEL_GIT_COMMIT_SHA || 'local').slice(0, 7),
       scraping,
+      ai,
     })
   } catch (err) {
     res.status(500).json({ ok: false, supabase: String(err) })

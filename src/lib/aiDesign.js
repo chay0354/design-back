@@ -3,6 +3,7 @@ import { HttpError } from './http.js'
 import { getAdmin } from './supabaseAdmin.js'
 import { getSetting, setSetting } from './settings.js'
 import { DEFAULT_IMAGE_MODEL, fetchPackageImage, resolvePackageImageUrl } from './roomVisualizer.js'
+import { generateWithFallback } from './geminiModels.js'
 
 /**
  * AI versions of a theme's visualizations and teasers (admin › הדמיות וטיזרים):
@@ -11,7 +12,6 @@ import { DEFAULT_IMAGE_MODEL, fetchPackageImage, resolvePackageImageUrl } from '
  * shown to customers until the admin approves it.
  */
 
-const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models'
 
 const KEEP = `Mandatory for every edit — keep exactly as in the source image:
 - the room structure, camera position, shooting angle and composition;
@@ -92,8 +92,7 @@ async function loadImage(url, ctx) {
  *   teaser           — the 3x3 teaser in this scale's colors
  */
 export async function generateDesignVariant(input, ctx) {
-  const apiKey = process.env.GEMINI_API_KEY
-  if (!apiKey) throw new HttpError(503, 'שירות ה-AI (Gemini) לא מוגדר בשרת')
+  if (!process.env.GEMINI_API_KEY) throw new HttpError(503, 'שירות ה-AI (Gemini) לא מוגדר בשרת')
   const settings = await getAiSettings()
   const { sourceUrl, themeName, themeNote, scale, refs = {}, fixNote, prompt } = input
   const mode = input.mode || (input.kind === 'teaser' ? 'teaser' : input.wall === 'covering' ? 'paint-to-covering' : 'paint')
@@ -126,21 +125,11 @@ export async function generateDesignVariant(input, ctx) {
   }
   for (const extra of (refs.extra || []).slice(0, 4)) parts.push({ text: 'Additional reference:' }, { inlineData: await loadImage(extra, ctx) })
 
-  const res = await fetch(`${GEMINI_URL}/${settings.model}:generateContent`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-    signal: AbortSignal.timeout(100000),
-    body: JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig: { responseModalities: ['IMAGE'] } }),
-  }).catch((err) => {
-    if (err?.name === 'TimeoutError') throw new HttpError(504, 'היצירה לקחה יותר מדי זמן — נסו שוב')
-    throw err
-  })
-  const json = await res.json().catch(() => ({}))
-  if (!res.ok) {
-    console.error('Gemini design variant failed', res.status, json?.error?.message)
-    if (res.status === 429) throw new HttpError(503, 'שירות ה-AI עמוס כרגע, נסו שוב בעוד כמה דקות')
-    throw new HttpError(502, 'ה-AI לא הצליח ליצור את התמונה')
-  }
+  const { json, model } = await generateWithFallback(
+    'image',
+    { contents: [{ role: 'user', parts }], generationConfig: { responseModalities: ['TEXT', 'IMAGE'] } },
+    { timeoutMs: 100000, timeoutMessage: 'היצירה לקחה יותר מדי זמן — נסו שוב', errorMessage: 'ה-AI לא הצליח ליצור את התמונה' },
+  )
   const image = (json.candidates?.[0]?.content?.parts || []).find((p) => p.inlineData?.data)?.inlineData
   if (!image) throw new HttpError(502, 'לא התקבלה תמונה מה-AI — נסו שוב או הוסיפו הנחיית תיקון')
 
@@ -150,5 +139,5 @@ export async function generateDesignVariant(input, ctx) {
   const storage = getAdmin().storage.from('package-images')
   const { error } = await storage.upload(path, Buffer.from(image.data, 'base64'), { contentType: mimeType, upsert: false })
   if (error) throw error
-  return { url: storage.getPublicUrl(path).data.publicUrl, model: settings.model }
+  return { url: storage.getPublicUrl(path).data.publicUrl, model }
 }

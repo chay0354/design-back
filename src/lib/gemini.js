@@ -1,40 +1,25 @@
 import { HttpError } from './http.js'
+import { generateWithFallback } from './geminiModels.js'
 
 /**
  * Small Gemini helpers for admin automation (classifying images, suggesting
  * product names). Uses the same GEMINI_API_KEY as the room visualizer.
  */
 
-const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models'
 export const DEFAULT_TEXT_MODEL = 'gemini-2.5-flash'
 
 export const geminiConfigured = () => Boolean(process.env.GEMINI_API_KEY)
 
 /** Sends text and images, and returns the parsed JSON answer. */
-export async function geminiJson(parts, { model = process.env.GEMINI_TEXT_MODEL || DEFAULT_TEXT_MODEL, timeoutMs = 45000 } = {}) {
-  const apiKey = process.env.GEMINI_API_KEY
-  if (!apiKey) throw new HttpError(503, 'שירות ה-AI (Gemini) לא מוגדר בשרת')
-  const res = await fetch(`${GEMINI_URL}/${model}:generateContent`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-    signal: AbortSignal.timeout(timeoutMs),
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts }],
-      generationConfig: { responseMimeType: 'application/json', temperature: 0.1 },
-    }),
-  }).catch((err) => {
-    if (err?.name === 'TimeoutError') throw new HttpError(504, 'ה-AI לא ענה בזמן, נסו שוב')
-    throw err
-  })
-  const json = await res.json().catch(() => ({}))
-  if (!res.ok) {
-    console.error('Gemini request failed', res.status, json?.error?.message)
-    if (res.status === 429) throw new HttpError(503, 'שירות ה-AI עמוס כרגע, נסו שוב בעוד כמה דקות')
-    throw new HttpError(502, 'שירות ה-AI החזיר שגיאה')
-  }
+export async function geminiJson(parts, { timeoutMs = 45000 } = {}) {
+  const { json } = await generateWithFallback(
+    'text',
+    { contents: [{ role: 'user', parts }], generationConfig: { responseMimeType: 'application/json', temperature: 0.1 } },
+    { timeoutMs, timeoutMessage: 'ה-AI לא ענה בזמן, נסו שוב' },
+  )
   const text = (json.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('')
   try {
-    return JSON.parse(text)
+    return JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ''))
   } catch {
     throw new HttpError(502, 'תשובת ה-AI לא הייתה בפורמט הצפוי')
   }

@@ -798,8 +798,8 @@ router.post(
 /** Converts every stored link that has no affiliate link yet. Call again while `remaining > 0`. */
 router.post(
   '/affiliate/convert-all',
-  route(async (_req, res) => {
-    res.json(await convertAllStoredLinks())
+  route(async (req, res) => {
+    res.json(await convertAllStoredLinks({ retryFailed: req.body?.retryFailed === true }))
   }),
 )
 

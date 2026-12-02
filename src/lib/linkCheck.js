@@ -1,7 +1,7 @@
 import { getAdmin, unwrap, fetchAll } from './supabaseAdmin.js'
 import { ALIEXPRESS_ISRAEL_COOKIE, isBlockedHtml, scrapePage } from '../scraperFetch.js'
 import { isThemeProductsRowId, swapThemeLink, themeLinks, versionForPackageId } from './themeProducts.js'
-import { convertLinks, withAffiliate } from './affiliate/index.js'
+import { convertLinks, needsAffiliate, withAffiliate } from './affiliate/index.js'
 import { mapRowItems } from './affiliate/apply.js'
 import { logChange } from './changeLog.js'
 import { purchaseCounts } from './purchases.js'
@@ -669,7 +669,7 @@ export async function replaceLinkInPackage(checkId, newUrl, { everywhere = false
   const reconvert = (item) => {
     if (String(item?.link || '').trim() !== newUrl) return item
     const withImage = image ? { ...item, image } : item
-    return withImage.affiliateFor !== newUrl ? withAffiliate(withImage, affiliate) : withImage
+    return needsAffiliate(withImage) ? withAffiliate(withImage, affiliate) : withImage
   }
 
   const swap = (pkg) => {

@@ -42,3 +42,38 @@ test('links the API did not return are not eligible; returned ones are converted
     for (const k of ['ALIEXPRESS_APP_KEY', 'ALIEXPRESS_APP_SECRET', 'ALIEXPRESS_TRACKING_ID']) delete process.env[k]
   }
 })
+
+test('bulk conversion skips links already converted for this account and retries failures on request', async () => {
+  const { needsAffiliate } = await import('../src/lib/affiliate/index.js')
+  process.env.ALIEXPRESS_TRACKING_ID = 'mine'
+  const link = 'https://he.aliexpress.com/item/1.html'
+  assert.equal(needsAffiliate({ link }), true, 'never converted')
+  assert.equal(needsAffiliate({ link, affiliateFor: link, affiliateStatus: 'converted', affiliateTrackingId: 'mine' }), false)
+  assert.equal(needsAffiliate({ link, affiliateFor: link, affiliateStatus: 'converted', affiliateTrackingId: 'other' }), true, 'another account')
+  assert.equal(needsAffiliate({ link, affiliateFor: 'https://old', affiliateStatus: 'converted', affiliateTrackingId: 'mine' }), true, 'link changed')
+  assert.equal(needsAffiliate({ link, affiliateFor: link, affiliateStatus: 'error' }), false)
+  assert.equal(needsAffiliate({ link, affiliateFor: link, affiliateStatus: 'error' }, { retryFailed: true }), true)
+  assert.equal(needsAffiliate({ link, affiliateFor: link, affiliateStatus: 'not_eligible' }, { retryFailed: true }), false)
+  delete process.env.ALIEXPRESS_TRACKING_ID
+})
+
+test('many links are split into batches of 50 per API call', async () => {
+  const { generateAliexpressLinks } = await import('../src/lib/affiliate/aliexpress.js')
+  Object.assign(process.env, { ALIEXPRESS_APP_KEY: 'k', ALIEXPRESS_APP_SECRET: 's', ALIEXPRESS_TRACKING_ID: 't' })
+  const realFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (_url, init) => {
+    const values = new URLSearchParams(String(init.body)).get('source_values').split(',')
+    calls.push(values.length)
+    return new Response(JSON.stringify({ r: { promotion_links: { promotion_link: values.map((v) => ({ promotion_link: `${v}#aff`, source_value: v })) } } }))
+  }
+  try {
+    const urls = Array.from({ length: 120 }, (_, i) => `https://he.aliexpress.com/item/${i}.html`)
+    const links = await generateAliexpressLinks(urls)
+    assert.deepEqual(calls, [50, 50, 20])
+    assert.equal(links.size, 120)
+  } finally {
+    globalThis.fetch = realFetch
+    for (const k of ['ALIEXPRESS_APP_KEY', 'ALIEXPRESS_APP_SECRET', 'ALIEXPRESS_TRACKING_ID']) delete process.env[k]
+  }
+})

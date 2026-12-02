@@ -61,5 +61,19 @@ export function withAffiliate(item, result) {
     affiliateStatus: result.status,
     affiliateLink: result.affiliateLink || '',
     affiliateMessage: result.message || '',
+    // Which account the link was made for — a link from another tracking id is converted again.
+    affiliateTrackingId: result.status === 'converted' ? process.env.ALIEXPRESS_TRACKING_ID || '' : '',
   }
+}
+
+/**
+ * Does this item need converting? New or changed links, links converted for a
+ * different account, and — when retrying — links whose conversion failed.
+ */
+export function needsAffiliate(item, { retryFailed = false } = {}) {
+  const link = String(item?.link || '').trim()
+  if (!/^https?:\/\//i.test(link)) return false
+  if (item.affiliateFor !== link) return true
+  if (item.affiliateStatus === 'converted') return item.affiliateTrackingId !== (process.env.ALIEXPRESS_TRACKING_ID || '')
+  return retryFailed && item.affiliateStatus === 'error'
 }

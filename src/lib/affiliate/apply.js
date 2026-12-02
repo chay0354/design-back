@@ -1,17 +1,12 @@
 import { fetchAll, getAdmin, unwrap } from '../supabaseAdmin.js'
 import { isThemeProductsRowId } from '../themeProducts.js'
-import { convertLinks, withAffiliate } from './index.js'
+import { convertLinks, needsAffiliate, withAffiliate } from './index.js'
 
 /**
  * Applies affiliate links to products stored in app_packages: theme lists
  * (main list, adjustments, wall items), age-wide lists and older per-color
  * packages. Only links without a current conversion are sent to the API.
  */
-
-const needs = (item) => {
-  const link = String(item?.link || '').trim()
-  return /^https?:\/\//i.test(link) && item.affiliateFor !== link
-}
 
 /** Calls fn on every product item of a stored row's data; returns the new data. */
 export function mapRowItems(rowId, data, fn) {
@@ -42,26 +37,32 @@ export function mapRowItems(rowId, data, fn) {
   return data
 }
 
-/** Converts the links still missing an affiliate link, row by row, within a time budget. */
-export async function convertAllStoredLinks({ budgetMs = 80000 } = {}) {
-  const deadline = Date.now() + budgetMs
+/**
+ * Converts every stored link that needs it, in one pass for the whole system:
+ * all pending links are collected first and sent in batches (the API takes up
+ * to 50 per call), then every package, list and library row is updated —
+ * including packages customers already bought, which show the live list.
+ */
+export async function convertAllStoredLinks({ retryFailed = false } = {}) {
   const rows = await fetchAll('app_packages', (q) => q.select('id, data').order('sort_order'))
-  const summary = { rows: 0, links: 0, converted: 0, not_eligible: 0, error: 0, no_program: 0, not_configured: 0, remaining: 0 }
+  const pending = new Set()
   for (const row of rows) {
-    const pending = []
     mapRowItems(row.id, row.data, (item) => {
-      if (needs(item)) pending.push(item.link.trim())
+      if (needsAffiliate(item, { retryFailed })) pending.add(String(item.link).trim())
       return item
     })
-    if (!pending.length) continue
-    if (Date.now() > deadline) {
-      summary.remaining += 1
-      continue
-    }
-    const results = new Map((await convertLinks(pending)).map((r) => [r.url, r]))
-    for (const r of results.values()) summary[r.status] = (summary[r.status] || 0) + 1
-    summary.links += results.size
-    const data = mapRowItems(row.id, row.data, (item) => (needs(item) ? withAffiliate(item, results.get(item.link.trim())) : item))
+  }
+  const summary = { links: pending.size, converted: 0, not_eligible: 0, error: 0, no_program: 0, not_configured: 0, rows: 0, failed: [] }
+  if (!pending.size) return summary
+  const results = new Map((await convertLinks([...pending])).map((r) => [r.url, r]))
+  for (const r of results.values()) {
+    summary[r.status] = (summary[r.status] || 0) + 1
+    if (r.status === 'error' && summary.failed.length < 50) summary.failed.push({ url: r.url, message: r.message })
+  }
+  for (const row of rows) {
+    const data = mapRowItems(row.id, row.data, (item) =>
+      needsAffiliate(item, { retryFailed }) ? withAffiliate(item, results.get(String(item.link).trim())) : item,
+    )
     if (JSON.stringify(data) !== JSON.stringify(row.data)) {
       unwrap(await getAdmin().from('app_packages').update({ data, updated_at: new Date().toISOString() }).eq('id', row.id))
       summary.rows += 1

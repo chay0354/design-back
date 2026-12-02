@@ -1,4 +1,4 @@
-import { resolveShoppingCategories, versionForPackageId } from '../lib/themeProducts.js'
+import { adjustAgeShared, resolveShoppingCategories, versionForPackageId } from '../lib/themeProducts.js'
 import { Router } from 'express'
 import { optionalUser, requireUser } from '../lib/auth.js'
 import { getAdmin, unwrap } from '../lib/supabaseAdmin.js'
@@ -159,7 +159,8 @@ async function packageSnapshots(rooms) {
     if (themeRow?.products && base) {
       const { ageSharedMerged: _merged, ...pkg } = base
       const shoppingCategories = resolveShoppingCategories(themeRow.products, version.scaleId, room.wallDesignOption, scales.get(version.scaleId))
-      return mergeAgeShared({ ...pkg, shoppingCategories }, sharedByAge)
+      const shared = { ...sharedByAge, [version.ageId]: adjustAgeShared(sharedByAge[version.ageId] || [], themeRow.products) }
+      return mergeAgeShared({ ...pkg, shoppingCategories }, shared)
     }
     // The browser copy already has the age-wide products.
     if (!published.get(room.packageId) && base?.ageSharedMerged) {

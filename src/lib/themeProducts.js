@@ -157,3 +157,25 @@ export function swapThemeLink(products, oldUrl, newUrl) {
   }
   return [next, count]
 }
+
+/** The key of an age-wide product inside a theme's adjustments (mirrors the site). */
+export const ageSharedKey = (item) => (String(item?.link || '').trim() ? `link:${String(item.link).trim()}` : `name:${String(item?.name || '').trim()}`)
+
+/** Age-wide products as a theme shows them: some removed, some replaced. */
+export function adjustAgeShared(categories, products) {
+  const adjust = products?.ageShared
+  if (!adjust) return categories
+  const removed = Array.isArray(adjust.removed) ? adjust.removed : []
+  const replaced = adjust.replaced || {}
+  return (categories || []).map((category) => ({
+    ...category,
+    items: (category.items || [])
+      .filter((item) => !removed.includes(ageSharedKey(item)))
+      .map((item) => {
+        const replacement = replaced[ageSharedKey(item)]
+        if (!replacement) return item
+        const { id: _id, ...rest } = replacement
+        return { ...item, ...rest }
+      }),
+  }))
+}

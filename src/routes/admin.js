@@ -1,3 +1,5 @@
+import { inspectProducts } from '../lib/productInfo.js'
+import { classifyThemeImages } from '../lib/gemini.js'
 import { versionForPackageId } from '../lib/themeProducts.js'
 import { Router } from 'express'
 import { requireAdmin } from '../lib/auth.js'
@@ -647,6 +649,30 @@ async function purchaseCounts() {
   }
   return counts
 }
+
+/** Product details from shop links: name, image, price, availability, supplier, AI name suggestion. */
+router.post(
+  '/products/inspect',
+  route(async (req, res) => {
+    const urls = (Array.isArray(req.body?.urls) ? req.body.urls : [])
+      .map((u) => String(u || '').trim())
+      .filter((u) => /^https?:\/\//i.test(u) && u.length <= 2000)
+    if (!urls.length) throw new HttpError(400, 'לא נמצאו קישורים')
+    res.json({ products: await inspectProducts(urls) })
+  }),
+)
+
+/** AI suggestion of where each uploaded design image belongs (scale, teaser / render, wall type). */
+router.post(
+  '/media/classify',
+  route(async (req, res) => {
+    const images = Array.isArray(req.body?.images) ? req.body.images.slice(0, 24) : []
+    const scales = Array.isArray(req.body?.scales) ? req.body.scales.slice(0, 12) : []
+    if (!images.length || !scales.length) throw new HttpError(400, 'חסרות תמונות או גוונים')
+    const theme = requireString(req.body?.theme, 'theme', { max: 120 })
+    res.json({ results: await classifyThemeImages({ theme, scales, images }) })
+  }),
+)
 
 router.post(
   '/links/run',

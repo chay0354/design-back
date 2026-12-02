@@ -59,3 +59,14 @@ test('a shared link is replaced everywhere in the theme list', () => {
   assert.equal(next.layers['scale:blues'].replaced.rug.link, 'https://shop/new')
   assert.ok(themeLinks(next).some((l) => l.url === 'https://shop/blue-panel'))
 })
+
+test('a theme can remove or replace age-wide products for itself', async () => {
+  const { adjustAgeShared } = await import('../src/lib/themeProducts.js')
+  const shared = [{ category: 'ריהוט משלים לבחירה', items: [{ name: 'מיטה', link: 'https://shop/bed' }, { name: 'ארון', link: 'https://shop/closet' }] }]
+  const adjusted = adjustAgeShared(shared, {
+    ageShared: { removed: ['link:https://shop/closet'], replaced: { 'link:https://shop/bed': { id: 'x', name: 'מיטת בית', link: 'https://shop/house-bed' } } },
+  })
+  assert.deepEqual(adjusted[0].items.map((i) => i.name), ['מיטת בית'])
+  assert.equal(adjusted[0].items[0].link, 'https://shop/house-bed')
+  assert.equal(shared[0].items.length, 2, 'the shared list itself is not changed')
+})

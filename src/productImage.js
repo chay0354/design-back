@@ -24,7 +24,7 @@ function normalizeImageUrl(image) {
   return normalized
 }
 
-function extractImageFromHtml(html) {
+export function extractImageFromHtml(html) {
   for (const pattern of [OG_IMAGE_RE, OG_IMAGE_RE_ALT]) {
     const match = html.match(pattern)
     if (match?.[1]) {
@@ -76,7 +76,7 @@ async function fetchPageHtmlDirect(pageUrl) {
   }
 }
 
-async function fetchPageHtml(pageUrl) {
+export async function fetchPageHtml(pageUrl) {
   try {
     const direct = await fetchPageHtmlDirect(pageUrl)
     if (!isBlockedHtml(direct.html)) {

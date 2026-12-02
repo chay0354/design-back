@@ -15,14 +15,15 @@ test('age groups', () => {
   assert.equal(ageGroupFor([6, 10]), '6-10')
 })
 
-test('shared products join the same-name category or a new one, by gender, without duplicates', () => {
+test('shared products join the matching section or a new one, by gender, without duplicates', () => {
   const pkg = {
     gender: 'boy',
     ageRange: [0, 2],
-    shoppingCategories: [{ category: 'עיצוב הבסיס', items: [{ name: 'שטיח', link: 'https://x/rug' }, { name: 'מנורה', link: 'https://x/lamp' }] }],
+    shoppingCategories: [{ category: 'מוצרי בסיס', items: [{ name: 'שטיח', link: 'https://x/rug' }, { name: 'מנורה', link: 'https://x/lamp' }] }],
   }
   const merged = mergeAgeShared(pkg, shared)
-  assert.deepEqual(merged.shoppingCategories.map((c) => c.category), ['עיצוב הבסיס', 'ריהוט משלים לבחירה'])
+  // "עיצוב הבסיס" joins "מוצרי בסיס"; sections stay in their fixed order.
+  assert.deepEqual(merged.shoppingCategories.map((c) => c.category), ['מוצרי בסיס', 'ריהוט משלים לבחירה'])
   assert.deepEqual(merged.shoppingCategories[0].items.map((i) => i.name), ['שטיח', 'מנורה'])
   assert.deepEqual(merged.shoppingCategories[1].items.map((i) => i.name), ['כורסת הנקה'])
   assert.equal(pkg.shoppingCategories[0].items.length, 2, 'original package is not changed')

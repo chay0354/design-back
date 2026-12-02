@@ -1,5 +1,6 @@
 import { getAdmin, unwrap, fetchAll } from './supabaseAdmin.js'
 import { isBlockedHtml, scrapePage } from '../scraperFetch.js'
+import { isThemeProductsRowId, swapThemeLink, themeLinks, versionForPackageId } from './themeProducts.js'
 import { escapeHtml, layout, sendEmail, siteUrl, button } from './email.js'
 
 /**
@@ -152,26 +153,34 @@ export async function checkLink(url, { delay = RECHECK_DELAY_MS, thorough = fals
   return second.status === 'broken' ? second : { ...second, status: second.status === 'ok' ? 'ok' : 'unverified' }
 }
 
-/** Every shopping-list link in the published packages, one row per package + url. */
+/**
+ * Every shopping-list link: one row per list + url. A theme with a product list
+ * ("theme-products:…") is checked once per link for all its colors and wall types;
+ * its older per-color packages are skipped.
+ */
 export async function collectLinks() {
   const packages = await fetchAll('app_packages', (q) => q.select('id, data').order('sort_order'))
+  const themeRows = new Set(packages.filter((row) => isThemeProductsRowId(row.id)).map((row) => row.id))
   const links = new Map()
+  const add = (entry) => {
+    const key = `${entry.package_id}::${entry.url}`
+    if (!links.has(key)) links.set(key, entry)
+  }
   for (const row of packages) {
     const pkg = row.data || {}
+    if (isThemeProductsRowId(row.id)) {
+      for (const link of themeLinks(pkg.products)) {
+        add({ package_id: row.id, package_name: pkg.label || pkg.name || row.id, category: `${link.section} · ${link.where}`, item_name: link.name, url: link.url })
+      }
+      continue
+    }
+    const version = versionForPackageId(row.id)
+    if (version && themeRows.has(version.rowId)) continue
     for (const category of pkg.shoppingCategories || []) {
       for (const item of category.items || []) {
         const url = String(item.link || '').trim()
         if (!/^https?:\/\//i.test(url) || item.hidden) continue
-        const key = `${row.id}::${url}`
-        if (!links.has(key)) {
-          links.set(key, {
-            package_id: row.id,
-            package_name: pkg.name || row.id,
-            category: category.category || '',
-            item_name: item.name || '',
-            url,
-          })
-        }
+        add({ package_id: row.id, package_name: pkg.name || row.id, category: category.category || '', item_name: item.name || '', url })
       }
     }
   }
@@ -442,10 +451,14 @@ export async function replaceLinkInPackage(checkId, newUrl, { everywhere = false
 
   for (const row of rows) {
     const pkgRow = unwrap(await db.from('app_packages').select('*').eq('id', row.package_id).single())
+    // A theme list: the link is fixed in the main list and every version that uses it.
+    const data = isThemeProductsRowId(row.package_id)
+      ? { ...pkgRow.data, products: swapThemeLink(pkgRow.data?.products, check.url, newUrl)[0] }
+      : swap(pkgRow.data)
     unwrap(
       await db
         .from('app_packages')
-        .update({ data: swap(pkgRow.data), draft: swap(pkgRow.draft), updated_at: now })
+        .update({ data, draft: isThemeProductsRowId(row.package_id) ? pkgRow.draft : swap(pkgRow.draft), updated_at: now })
         .eq('id', row.package_id),
     )
 

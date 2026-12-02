@@ -1,3 +1,4 @@
+import { resolveShoppingCategories, versionForPackageId } from '../lib/themeProducts.js'
 import { Router } from 'express'
 import { optionalUser, requireUser } from '../lib/auth.js'
 import { getAdmin, unwrap } from '../lib/supabaseAdmin.js'
@@ -128,14 +129,45 @@ router.post(
   }),
 )
 
-/** The package as customers saw it when buying — the published version wins over the browser copy. */
+/**
+ * The package as customers saw it when buying — the published version wins over the
+ * browser copy. Products come from the theme's list (for the wall type chosen),
+ * when the theme has one.
+ */
 async function packageSnapshots(rooms) {
   const ids = [...new Set(rooms.map((room) => room.packageId))]
-  const rows = unwrap(await getAdmin().from('app_packages').select('id, data').in('id', [...ids, ...AGE_SHARED_IDS]))
+  const versions = rooms.map((room) => versionForPackageId(room.packageId))
+  const themeRowIds = [...new Set(versions.filter(Boolean).map((v) => v.rowId))]
+  const rows = unwrap(
+    await getAdmin()
+      .from('app_packages')
+      .select('id, data')
+      .in('id', [...ids, ...AGE_SHARED_IDS, ...themeRowIds]),
+  )
   const published = new Map(rows.map((row) => [row.id, row.data]))
+  const scaleIds = [...new Set(versions.filter(Boolean).map((v) => v.scaleId))]
+  const scales = scaleIds.length
+    ? new Map(unwrap(await getAdmin().from('app_color_scales').select('id, data').in('id', scaleIds)).map((row) => [row.id, row.data]))
+    : new Map()
   const sharedByAge = {}
   for (const id of AGE_SHARED_IDS) sharedByAge[id.split(':')[1]] = published.get(id)?.shoppingCategories || []
-  return rooms.map((room) => mergeAgeShared(published.get(room.packageId) || room.packageSnapshot || null, sharedByAge))
+
+  return rooms.map((room, index) => {
+    const version = versions[index]
+    const themeRow = version ? published.get(version.rowId) : null
+    const base = published.get(room.packageId) || room.packageSnapshot || null
+    if (themeRow?.products && base) {
+      const { ageSharedMerged: _merged, ...pkg } = base
+      const shoppingCategories = resolveShoppingCategories(themeRow.products, version.scaleId, room.wallDesignOption, scales.get(version.scaleId))
+      return mergeAgeShared({ ...pkg, shoppingCategories }, sharedByAge)
+    }
+    // The browser copy already has the age-wide products.
+    if (!published.get(room.packageId) && base?.ageSharedMerged) {
+      const { ageSharedMerged: _merged, ...pkg } = base
+      return pkg
+    }
+    return mergeAgeShared(base, sharedByAge)
+  })
 }
 
 async function upsertRoom(userId, room) {
@@ -211,6 +243,7 @@ async function recordOnProfile(userId, entries) {
       gender: entry.gender,
       theme: entry.theme,
       colorPreference: entry.colorPreference,
+      ...(entry.wallDesignOption ? { wallDesignOption: entry.wallDesignOption } : {}),
       roomId: entry.roomId,
       orderItemId: entry.orderItemId,
       roomChildren: entry.roomChildren,
@@ -390,6 +423,7 @@ router.post(
         gender: room.designGender,
         theme: room.theme,
         colorPreference: room.colorPreference,
+        wallDesignOption: room.wallDesignOption,
         packageId: room.packageId,
         roomId: savedRoom.id,
         orderItemId: item.id,

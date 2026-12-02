@@ -1,3 +1,4 @@
+import { versionForPackageId } from '../lib/themeProducts.js'
 import { Router } from 'express'
 import { requireAdmin } from '../lib/auth.js'
 import { getScrapingUsage, isBlockedHtml, scrapePage } from '../scraperFetch.js'
@@ -619,11 +620,34 @@ router.get(
     const activeRun = unwrap(
       await getAdmin().from('link_check_runs').select('*').is('finished_at', null).limit(1).maybeSingle(),
     )
-    res.json({ links, counts: await linkCounts(), lastRun: await lastFinishedRun(), activeRun, scraping: await getScrapingUsage() })
+    // Broken links in packages customers already bought come first.
+    const purchases = await purchaseCounts()
+    const withPurchases = links.map((link) => ({ ...link, purchases: purchases.get(link.package_id) || 0 }))
+    res.json({ links: withPurchases, counts: await linkCounts(), lastRun: await lastFinishedRun(), activeRun, scraping: await getScrapingUsage() })
   }),
 )
 
 /** Starts (or continues) a manual check. The admin page calls it again while `remaining > 0`. */
+/** Paid purchases per package id, and per theme list (all colors and wall types of the theme). */
+async function purchaseCounts() {
+  const counts = new Map()
+  try {
+    const orders = await fetchAll('orders', (q) => q.select('id').eq('status', 'paid'))
+    const ids = orders.map((o) => o.id)
+    for (let i = 0; i < ids.length; i += 200) {
+      const items = await fetchAll('order_items', (q) => q.select('package_id').in('order_id', ids.slice(i, i + 200)))
+      for (const { package_id: packageId } of items) {
+        counts.set(packageId, (counts.get(packageId) || 0) + 1)
+        const version = versionForPackageId(packageId)
+        if (version) counts.set(version.rowId, (counts.get(version.rowId) || 0) + 1)
+      }
+    }
+  } catch {
+    // Without purchase data the list is still useful, just not prioritised.
+  }
+  return counts
+}
+
 router.post(
   '/links/run',
   route(async (_req, res) => {

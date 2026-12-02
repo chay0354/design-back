@@ -1,3 +1,4 @@
+import { SECTIONS, SECTION_LABEL, sectionForCategory } from './themeProducts.js'
 /**
  * Age-wide products (admin › "מוצרים קבועים לפי גיל"), stored as app_packages rows
  * "age-shared:0-2" / "age-shared:3-5" / "age-shared:6-10". Mirrors the site's merge so
@@ -28,10 +29,16 @@ export function mergeAgeShared(pkg, sharedByAge) {
       .filter((item) => !String(item.link || '').trim() || !links.has(String(item.link).trim()))
       .map(({ genders: _genders, ...item }) => item)
     if (items.length === 0) continue
-    const name = String(sharedCategory.category || '').trim()
+    // Packages show three fixed sections; an age-wide product joins the matching one.
+    const name = SECTION_LABEL[sectionForCategory(sharedCategory.category)]
     const existing = categories.find((c) => String(c.category || '').trim() === name)
     if (existing) existing.items.push(...items)
-    else categories.push({ category: name || 'מוצרים משלימים', items })
+    else categories.push({ category: name, items })
   }
+  const order = (category) => {
+    const index = SECTIONS.findIndex((section) => section.label === String(category || '').trim())
+    return index < 0 ? SECTIONS.length : index
+  }
+  categories.sort((a, b) => order(a.category) - order(b.category))
   return { ...pkg, shoppingCategories: categories }
 }

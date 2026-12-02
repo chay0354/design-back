@@ -1,5 +1,5 @@
 import { purchaseCounts } from '../lib/purchases.js'
-import { DEFAULT_RENDER_PROMPT, DEFAULT_TEASER_PROMPT, generateDesignVariant, getAiSettings, saveAiSettings } from '../lib/aiDesign.js'
+import { DEFAULT_PROMPTS, generateDesignVariant, getAiSettings, saveAiSettings } from '../lib/aiDesign.js'
 import { isAllowedOrigin } from '../lib/origins.js'
 import { withoutTestOrders } from '../lib/testOrders.js'
 import { logChange } from '../lib/changeLog.js'
@@ -691,7 +691,7 @@ router.get(
 router.get(
   '/ai/settings',
   route(async (_req, res) => {
-    res.json({ ...(await getAiSettings()), defaults: { render: DEFAULT_RENDER_PROMPT, teaser: DEFAULT_TEASER_PROMPT } })
+    res.json({ ...(await getAiSettings()), defaults: DEFAULT_PROMPTS })
   }),
 )
 
@@ -708,7 +708,7 @@ router.post(
   '/ai/generate',
   route(async (req, res) => {
     const body = req.body || {}
-    if (!['render', 'teaser'].includes(body.kind)) throw new HttpError(400, 'סוג לא תקין')
+    if (!['render', 'teaser'].includes(body.kind) && !body.mode) throw new HttpError(400, 'סוג לא תקין')
     const origin = req.headers.origin
     const siteOrigin = origin && isAllowedOrigin(origin) ? origin : (process.env.FRONTEND_URL || 'https://petite-dreams.com').replace(/\/$/, '')
     const result = await generateDesignVariant(
@@ -721,6 +721,8 @@ router.post(
         wall: body.wall === 'covering' ? 'covering' : 'paint',
         refs: body.refs || {},
         fixNote: String(body.fixNote || '').slice(0, 1000),
+        mode: typeof body.mode === 'string' ? body.mode : undefined,
+        prompt: String(body.prompt || '').slice(0, 2000),
       },
       { siteOrigin, isAllowedOrigin },
     )

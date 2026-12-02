@@ -1,3 +1,5 @@
+import { mapRowItems } from './affiliate/apply.js'
+import { geminiConfigured, geminiJson, imagePart } from './gemini.js'
 import { fetchAll, getAdmin, unwrap } from './supabaseAdmin.js'
 import { checkLink, replaceLinkInPackage } from './linkCheck.js'
 import { fetchHtmlViaScrapingBee } from '../scraperFetch.js'
@@ -106,7 +108,9 @@ export function parseAliExpressSearch(html) {
     seen.add(id)
     // The 3256… form of an id is the same product as 1005… — both open the item page.
     const title = chunk.slice(0, 4000).match(/"displayTitle":"((?:[^"\\]|\\.)*)"/)?.[1] || ''
-    found.push({ url: `https://www.aliexpress.com/item/${id}.html`, title: title.replace(/\\u0026/g, '&') })
+    let image = chunk.slice(0, 4000).match(/"imgUrl":"([^"]+)"/)?.[1] || ''
+    if (image.startsWith('//')) image = `https:${image}`
+    found.push({ url: `https://www.aliexpress.com/item/${id}.html`, title: title.replace(/\\u0026/g, '&'), image })
     if (found.length >= MAX_WEB_RESULTS) break
   }
   return found
@@ -208,17 +212,70 @@ export function sameItemElsewhere(rows, check) {
   return [...byUrl.values()].sort((a, b) => b.score - a.score)
 }
 
-/** Item note from the package itself — extra words for the supplier search. */
-async function itemNotes(check) {
+/** The broken item as stored (name, notes, image) — for the search and the visual comparison. */
+async function itemDetails(check) {
   const row = await getAdmin().from('app_packages').select('data').eq('id', check.package_id).maybeSingle()
-  const categories = row.data?.data?.shoppingCategories || []
-  for (const category of categories) {
-    for (const item of category.items || []) {
-      if (String(item.link || '').trim() === check.url) return String(item.notes || '')
-    }
-  }
-  return ''
+  let found = null
+  mapRowItems(check.package_id, row.data?.data, (item) => {
+    if (!found && String(item?.link || '').trim() === check.url) found = item
+    return item
+  })
+  return { notes: String(found?.notes || ''), image: String(found?.image || ''), name: String(found?.name || check.item_name || '') }
 }
+
+/** A small copy of a product image for the AI comparison (alicdn serves resized copies). */
+async function thumbnail(url) {
+  if (!/^https?:\/\//i.test(url)) return null
+  const small = /alicdn\.com/.test(url) ? `${url.replace(/_\d+x\d+\.(jpg|png|webp)$/i, '')}_220x220.jpg` : url
+  try {
+    const res = await fetch(small, { signal: AbortSignal.timeout(8000) })
+    if (!res.ok) return null
+    const type = (res.headers.get('content-type') || 'image/jpeg').split(';')[0]
+    if (!/^image\/(jpeg|png|webp)$/.test(type)) return null
+    const buffer = Buffer.from(await res.arrayBuffer())
+    if (buffer.length > 600000) return null
+    return `data:${type};base64,${buffer.toString('base64')}`
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Scores how well each search result matches the original product (type, color,
+ * shape, material, size, style) — by image when available, otherwise by text.
+ * Results the AI considers a poor match are dropped. Without AI, nothing is scored.
+ */
+async function rankByMatch(original, candidates) {
+  if (!geminiConfigured() || candidates.length === 0) return candidates.map((c) => ({ ...c, match: null }))
+  const originalImage = original.image ? await thumbnail(original.image) : null
+  const images = await Promise.all(candidates.map((c) => (c.image ? thumbnail(c.image) : null)))
+  const parts = [
+    {
+      text:
+        `A product in a kids' room design package needs a replacement. Original: "${original.name}"${original.notes ? ` (${original.notes})` : ''}, section "${original.category}". ` +
+        'Design fit matters: the replacement must be the same kind of product, with similar color, shape, material, size and style. ' +
+        'Score each candidate 0–100 for how well it can replace the original, and give a short reason in Hebrew. ' +
+        'Answer JSON: {"scores":[{"index":0,"score":80,"reason":"..."}]}',
+    },
+  ]
+  if (originalImage) parts.push({ text: 'Original product image:' }, imagePart(originalImage))
+  candidates.forEach((c, i) => {
+    parts.push({ text: `Candidate ${i}: ${c.title || c.url}` })
+    if (images[i]) parts.push(imagePart(images[i]))
+  })
+  try {
+    const answer = await geminiJson(parts)
+    const scores = Array.isArray(answer?.scores) ? answer.scores : []
+    return candidates.map((c, i) => {
+      const s = scores.find((x) => Number(x.index) === i)
+      return { ...c, match: s ? { score: Math.max(0, Math.min(100, Number(s.score) || 0)), reason: String(s.reason || '').slice(0, 160) } : null }
+    })
+  } catch {
+    return candidates.map((c) => ({ ...c, match: null }))
+  }
+}
+
+const MIN_MATCH_SCORE = 60
 
 /** Working replacement links for one broken link row. */
 export async function suggestReplacements(checkId) {
@@ -232,7 +289,8 @@ export async function suggestReplacements(checkId) {
     suggestions.push(entry)
   }
 
-  const notes = await itemNotes(check)
+  const original = await itemDetails(check)
+  const notes = original.notes
   const query = [isGenericName(check.item_name) ? '' : check.item_name, notes, isGenericName(check.item_name) ? check.category : '']
     .join(' ')
     .trim()
@@ -244,12 +302,22 @@ export async function suggestReplacements(checkId) {
       sourceLabel: 'אותו מוצר — ניסוח נקי של הקישור',
       title: '',
     })),
-    ...(await searchSupplier({ query, url: check.url })).map((hit) => ({
-      url: hit.url,
-      source: 'search',
-      sourceLabel: 'תוצאה מחיפוש באתר הספק — כדאי לוודא שזה אותו פריט',
-      title: hit.title,
-    })),
+    ...(
+      await rankByMatch(
+        { name: original.name, notes, image: original.image, category: check.category },
+        (await searchSupplier({ query, url: check.url })).slice(0, 8),
+      )
+    )
+      // A poor design match is worse than no suggestion.
+      .filter((hit) => !hit.match || hit.match.score >= MIN_MATCH_SCORE)
+      .map((hit) => ({
+        url: hit.url,
+        source: 'search',
+        sourceLabel: hit.match ? `מוצר אחר מאתר הספק · התאמה ${hit.match.score}% — ${hit.match.reason}` : 'מוצר אחר מחיפוש באתר הספק — כדאי לוודא שהוא מתאים לעיצוב',
+        title: hit.title,
+        image: hit.image || '',
+        matchScore: hit.match?.score ?? null,
+      })),
   ]
 
   const checked = await Promise.all(
@@ -276,7 +344,7 @@ export async function suggestReplacements(checkId) {
     push({ ...candidate, verified: result.status === 'ok' })
   }
 
-  return suggestions
+  return { suggestions, original: { name: original.name, image: original.image, notes } }
 }
 
 /**

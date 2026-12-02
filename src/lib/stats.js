@@ -1,3 +1,4 @@
+import { withoutTestOrders } from './testOrders.js'
 import { fetchAll } from './supabaseAdmin.js'
 
 /**
@@ -237,11 +238,13 @@ export function aggregate({ orders, items, priorOrders, submissions, events, arc
 async function loadPeriod(from, to) {
   const fromIso = from.toISOString()
   const toIso = to.toISOString()
-  const orders = await fetchAll('orders', (q) =>
-    q
-      .select('id, user_id, kind, status, total, coupon_id, voucher_packages_used, created_at')
-      .gte('created_at', fromIso)
-      .lt('created_at', toIso),
+  const orders = await withoutTestOrders(
+    await fetchAll('orders', (q) =>
+      q
+        .select('id, user_id, kind, status, total, coupon_id, voucher_packages_used, created_at')
+        .gte('created_at', fromIso)
+        .lt('created_at', toIso),
+    ),
   )
   const orderIds = orders.map((o) => o.id)
   const items = []
@@ -255,8 +258,10 @@ async function loadPeriod(from, to) {
       )),
     )
   }
-  const priorOrders = await fetchAll('orders', (q) =>
-    q.select('id, user_id, created_at').eq('kind', 'packages').eq('status', 'paid').lt('created_at', fromIso),
+  const priorOrders = await withoutTestOrders(
+    await fetchAll('orders', (q) =>
+      q.select('id, user_id, created_at').eq('kind', 'packages').eq('status', 'paid').lt('created_at', fromIso),
+    ),
   )
   const submissions = await fetchAll('questionnaire_submissions', (q) =>
     q.select('rooms, created_at').gte('created_at', fromIso).lt('created_at', toIso),

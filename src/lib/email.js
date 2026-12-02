@@ -17,7 +17,23 @@ export function emailConfigured() {
   return Boolean(process.env.RESEND_API_KEY)
 }
 
-export async function sendEmail({ to, subject, html, text, replyTo }) {
+/** A clear Hebrew reason for a failed send (shown to the admin). Exported for tests. */
+export function emailErrorReason(status, detail) {
+  let message = ''
+  try {
+    message = JSON.parse(detail)?.message || ''
+  } catch {
+    message = String(detail || '')
+  }
+  if (status === 401) return 'מפתח שירות המיילים (RESEND_API_KEY) אינו תקין'
+  if (status === 403 && /domain|verify/i.test(message)) return 'הדומיין של כתובת השולח עדיין לא אומת ב-Resend — יש לאמת אותו (DNS) או לשנות את EMAIL_FROM'
+  if (status === 403) return `שירות המיילים סירב לשליחה: ${message}`
+  if (status === 422) return `כתובת השולח או הנמען אינה תקינה: ${message}`
+  if (status === 429) return 'נשלחו יותר מדי מיילים בזמן קצר — נסו שוב בעוד דקה'
+  return `שליחת המייל נכשלה (${status})${message ? `: ${message}` : ''}`
+}
+
+export async function sendEmail({ to, subject, html, text, replyTo, idempotencyKey }) {
   const recipients = (Array.isArray(to) ? to : [to]).filter(Boolean)
   if (recipients.length === 0) return { sent: false, reason: 'no recipient' }
 
@@ -31,6 +47,8 @@ export async function sendEmail({ to, subject, html, text, replyTo }) {
     headers: {
       Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
       'Content-Type': 'application/json',
+      // The same key within 24 hours is sent once — a double click never sends twice.
+      ...(idempotencyKey ? { 'Idempotency-Key': String(idempotencyKey).slice(0, 256) } : {}),
     },
     body: JSON.stringify({
       from: process.env.EMAIL_FROM || 'Petite Dreams <hello@petite-dreams.com>',
@@ -44,7 +62,10 @@ export async function sendEmail({ to, subject, html, text, replyTo }) {
 
   if (!response.ok) {
     const detail = await response.text()
-    throw new Error(`Email send failed (${response.status}): ${detail}`)
+    console.error('Email send failed', response.status, detail)
+    const err = new Error(emailErrorReason(response.status, detail))
+    err.status = response.status
+    throw err
   }
   return { sent: true }
 }

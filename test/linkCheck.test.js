@@ -133,3 +133,19 @@ test('a rendered AliExpress page without og:title is verified by its product nam
   const subject = bigPage('<script>{"subject":"Kids night lamp"}</script>')
   assert.equal(classifyResponse({ status: 200, finalUrl: item, originalUrl: item, html: subject }).status, 'ok')
 })
+
+test('email errors are explained to the admin', async () => {
+  const { emailErrorReason } = await import('../src/lib/email.js')
+  assert.match(emailErrorReason(403, '{"message":"The petite-dreams.com domain is not verified"}'), /לא אומת/)
+  assert.match(emailErrorReason(401, ''), /RESEND_API_KEY/)
+  assert.match(emailErrorReason(429, ''), /יותר מדי/)
+})
+
+test('a sold-out product is reported as out of stock, not as a dead link', () => {
+  const html = bigPage('<meta property="og:title" content="Lamp"><script>{"totalAvailQuantity":0,"x":1}</script>')
+  const result = classifyResponse({ status: 200, finalUrl: item, originalUrl: item, html })
+  assert.equal(result.status, 'broken')
+  assert.equal(result.problem, 'אזל מהמלאי')
+  const live = bigPage('<meta property="og:title" content="Lamp"><script>{"totalAvailQuantity":12}</script>')
+  assert.equal(classifyResponse({ status: 200, finalUrl: item, originalUrl: item, html: live }).status, 'ok')
+})

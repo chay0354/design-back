@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { optionalUser } from '../lib/auth.js'
 import { getAdmin, unwrap } from '../lib/supabaseAdmin.js'
 import { route } from '../lib/http.js'
+import { isAllowedRedirect } from '../lib/affiliate/apply.js'
 
 const router = Router()
 const EVENTS = new Set(['start', 'step', 'complete', 'cart'])
@@ -32,6 +33,35 @@ router.post(
       }),
     )
     res.json({ tracked: true })
+  }),
+)
+
+/**
+ * Product link clicks from the personal area: records the click (product and
+ * package) and sends the customer on to the shop. Only links that exist in the
+ * packages are redirected, so this cannot be used as an open redirect.
+ */
+router.get(
+  '/go',
+  route(async (req, res) => {
+    const url = String(req.query.u || '').trim()
+    const allowed = /^https?:\/\//i.test(url) && (await isAllowedRedirect(url).catch(() => false))
+    if (!allowed) {
+      res.status(404).send('Link not found')
+      return
+    }
+    try {
+      await getAdmin()
+        .from('product_clicks')
+        .insert({
+          url,
+          product_name: String(req.query.n || '').slice(0, 200),
+          package_id: String(req.query.p || '').slice(0, 200),
+        })
+    } catch {
+      // A missing table never blocks the customer.
+    }
+    res.redirect(302, url)
   }),
 )
 

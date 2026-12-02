@@ -1,3 +1,8 @@
+import { withoutTestOrders } from '../lib/testOrders.js'
+import { logChange } from '../lib/changeLog.js'
+import { affiliateStatus, convertLinks } from '../lib/affiliate/index.js'
+import { aliexpressConfigured, listAliexpressOrders } from '../lib/affiliate/aliexpress.js'
+import { convertAllStoredLinks } from '../lib/affiliate/apply.js'
 import { inspectProducts } from '../lib/productInfo.js'
 import { classifyThemeImages } from '../lib/gemini.js'
 import { versionForPackageId } from '../lib/themeProducts.js'
@@ -145,10 +150,12 @@ router.get(
   route(async (_req, res) => {
     const influencers = await fetchAll('influencers', (q) => q.select('*').order('created_at', { ascending: false }))
     const coupons = await fetchAll('coupons', (q) => q.select('*').not('influencer_id', 'is', null))
-    const orders = await fetchAll('orders', (q) =>
-      q
-        .select('id, influencer_id, status, total, attribution, commission_amount, commission_paid_at')
-        .not('influencer_id', 'is', null),
+    const orders = await withoutTestOrders(
+      await fetchAll('orders', (q) =>
+        q
+          .select('id, influencer_id, status, total, attribution, commission_amount, commission_paid_at')
+          .not('influencer_id', 'is', null),
+      ),
     )
     const visits = await fetchAll('referral_visits', (q) => q.select('influencer_id'))
 
@@ -266,7 +273,7 @@ router.get(
     const to = new Date(from)
     to.setUTCMonth(to.getUTCMonth() + 1)
 
-    const orders = await fetchAll('orders', (q) => {
+    const allOrders = await fetchAll('orders', (q) => {
       let query = q
         .select('*, influencer:influencers(name, referral_slug)')
         .not('influencer_id', 'is', null)
@@ -276,6 +283,7 @@ router.get(
       if (req.query.influencerId) query = query.eq('influencer_id', req.query.influencerId)
       return query
     })
+    const orders = await withoutTestOrders(allOrders)
 
     const statusLabel = { paid: 'שולם', cancelled: 'בוטל', refunded: 'הוחזר', pending: 'ממתין' }
     const csv = toCsv(
@@ -307,8 +315,8 @@ router.get(
     const coupons = await fetchAll('coupons', (q) =>
       q.select('*, influencer:influencers(id, name)').order('created_at', { ascending: false }),
     )
-    const orders = await fetchAll('orders', (q) =>
-      q.select('coupon_id, status, total, discount_total').not('coupon_id', 'is', null),
+    const orders = await withoutTestOrders(
+      await fetchAll('orders', (q) => q.select('id, coupon_id, status, total, discount_total').not('coupon_id', 'is', null)),
     )
     res.json({
       coupons: coupons.map((coupon) => {
@@ -369,7 +377,20 @@ async function loadOrders(query) {
   for (let i = 0; i < ids.length; i += 200) {
     items.push(...(await fetchAll('order_items', (q) => q.select('*').in('order_id', ids.slice(i, i + 200)))))
   }
-  return orders.map((order) => ({ ...order, items: items.filter((it) => it.order_id === order.id) }))
+  const withItems = orders.map((order) => ({ ...order, items: items.filter((it) => it.order_id === order.id) }))
+  // Search by customer name, child name, email or order number.
+  const q = String(query.q || '').trim().toLowerCase()
+  if (!q) return withItems
+  return withItems.filter((order) =>
+    [
+      order.email,
+      order.customer_name,
+      String(order.order_number ?? ''),
+      ...order.items.flatMap((item) => (Array.isArray(item.children) ? item.children.map((c) => c?.name) : [])),
+    ]
+      .filter(Boolean)
+      .some((value) => String(value).toLowerCase().includes(q)),
+  )
 }
 
 router.get(
@@ -402,6 +423,25 @@ router.get(
       orders,
     )
     sendCsv(res, 'orders.csv', csv)
+  }),
+)
+
+/**
+ * Marks an order as a test order (or back): left out of sales, statistics and
+ * influencer commissions. Needs the is_test column (migration 20261202000000).
+ */
+router.patch(
+  '/orders/:id/test',
+  route(async (req, res) => {
+    const isTest = req.body?.isTest === true
+    const db = getAdmin()
+    const { error } = await db.from('orders').update({ is_test: isTest }).eq('id', req.params.id)
+    if (error) {
+      if (/is_test/.test(error.message || '')) throw new HttpError(409, 'צריך קודם להוסיף למסד הנתונים את העמודה is_test (מיגרציה 20261202000000)')
+      throw error
+    }
+    await logChange(req, { entityId: `order:${req.params.id}`, action: isTest ? 'order_marked_test' : 'order_unmarked_test', summary: isTest ? 'סומנה כהזמנת ניסיון' : 'בוטל סימון הזמנת ניסיון' })
+    res.json({ ok: true, isTest })
   }),
 )
 
@@ -634,7 +674,7 @@ router.get(
 async function purchaseCounts() {
   const counts = new Map()
   try {
-    const orders = await fetchAll('orders', (q) => q.select('id').eq('status', 'paid'))
+    const orders = await withoutTestOrders(await fetchAll('orders', (q) => q.select('id').eq('status', 'paid')))
     const ids = orders.map((o) => o.id)
     for (let i = 0; i < ids.length; i += 200) {
       const items = await fetchAll('order_items', (q) => q.select('package_id').in('order_id', ids.slice(i, i + 200)))
@@ -649,6 +689,112 @@ async function purchaseCounts() {
   }
   return counts
 }
+
+// ---------------------------------------------------------------------------
+// Change history (admin_change_log) and restore
+// ---------------------------------------------------------------------------
+
+/** Logs a change made from the admin screens (e.g. a theme product list saved). */
+router.post(
+  '/history',
+  route(async (req, res) => {
+    const entityId = requireString(req.body?.entityId, 'entityId', { max: 200 })
+    const action = requireString(req.body?.action, 'action', { max: 60 })
+    await logChange(req, { entityId, action, summary: req.body?.summary || '', before: req.body?.before ?? null, after: req.body?.after ?? null })
+    res.json({ ok: true })
+  }),
+)
+
+router.get(
+  '/history',
+  route(async (req, res) => {
+    const entity = String(req.query.entity || '')
+    try {
+      const rows = await fetchAll('admin_change_log', (q) => {
+        let b = q.select('id, entity_id, action, summary, actor, created_at').order('created_at', { ascending: false }).limit(100)
+        if (entity) b = b.eq('entity_id', entity)
+        return b
+      })
+      res.json({ entries: rows.slice(0, 100) })
+    } catch {
+      res.json({ entries: [], error: 'טבלת ההיסטוריה עדיין לא נוצרה במסד הנתונים' })
+    }
+  }),
+)
+
+/** Puts a stored package / list back the way it was before a logged change. */
+router.post(
+  '/history/:id/restore',
+  route(async (req, res) => {
+    const db = getAdmin()
+    const entry = unwrap(await db.from('admin_change_log').select('*').eq('id', req.params.id).single())
+    if (!entry.before || typeof entry.before !== 'object') throw new HttpError(409, 'אין נתונים לשחזור בשינוי הזה')
+    const current = unwrap(await db.from('app_packages').select('id, data').eq('id', entry.entity_id).maybeSingle())
+    if (!current) throw new HttpError(404, 'הרשומה לא נמצאה')
+    unwrap(await db.from('app_packages').update({ data: entry.before, updated_at: new Date().toISOString() }).eq('id', entry.entity_id))
+    await logChange(req, { entityId: entry.entity_id, action: 'restored', summary: `שוחזר למצב שלפני: ${entry.summary || entry.action}`, before: current.data, after: entry.before })
+    res.json({ ok: true })
+  }),
+)
+
+// ---------------------------------------------------------------------------
+// Affiliate links
+// ---------------------------------------------------------------------------
+
+router.get(
+  '/affiliate/status',
+  route(async (_req, res) => {
+    res.json({ providers: affiliateStatus() })
+  }),
+)
+
+/** Affiliate links for the given product URLs (used when products are saved or replaced). */
+router.post(
+  '/affiliate/convert',
+  route(async (req, res) => {
+    const urls = (Array.isArray(req.body?.urls) ? req.body.urls : []).slice(0, 200)
+    res.json({ results: await convertLinks(urls), providers: affiliateStatus() })
+  }),
+)
+
+/** Converts every stored link that has no affiliate link yet. Call again while `remaining > 0`. */
+router.post(
+  '/affiliate/convert-all',
+  route(async (_req, res) => {
+    res.json(await convertAllStoredLinks())
+  }),
+)
+
+/**
+ * Affiliate report: clicks measured on the site (by product and package) and,
+ * when the account is connected, orders and commissions reported by AliExpress.
+ */
+router.get(
+  '/affiliate/report',
+  route(async (req, res) => {
+    const to = req.query.to ? new Date(`${req.query.to}T23:59:59`) : new Date()
+    const from = req.query.from ? new Date(`${req.query.from}T00:00:00`) : new Date(to.getTime() - 30 * 86400000)
+    let clicks = []
+    let clicksError = ''
+    try {
+      clicks = await fetchAll('product_clicks', (q) =>
+        q.select('url, product_name, package_id, created_at').gte('created_at', from.toISOString()).lte('created_at', to.toISOString()),
+      )
+    } catch {
+      clicksError = 'טבלת ההקלקות עדיין לא נוצרה במסד הנתונים'
+    }
+    let orders = null
+    let ordersError = ''
+    if (aliexpressConfigured()) {
+      try {
+        orders = await listAliexpressOrders(from, to)
+      } catch (err) {
+        ordersError = `לא הצלחנו למשוך הזמנות מ-AliExpress: ${err.message}`
+      }
+    }
+    res.json({ from: from.toISOString(), to: to.toISOString(), providers: affiliateStatus(), clicks, clicksError, orders, ordersError })
+  }),
+)
 
 /** Product details from shop links: name, image, price, availability, supplier, AI name suggestion. */
 router.post(
@@ -697,7 +843,8 @@ router.post(
 router.get(
   '/links/:id/suggestions',
   route(async (req, res) => {
-    res.json({ suggestions: await suggestReplacements(req.params.id) })
+    const { suggestions, original } = await suggestReplacements(req.params.id)
+    res.json({ suggestions, original })
   }),
 )
 

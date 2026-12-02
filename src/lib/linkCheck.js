@@ -1,6 +1,9 @@
 import { getAdmin, unwrap, fetchAll } from './supabaseAdmin.js'
 import { isBlockedHtml, scrapePage } from '../scraperFetch.js'
 import { isThemeProductsRowId, swapThemeLink, themeLinks, versionForPackageId } from './themeProducts.js'
+import { convertLinks, withAffiliate } from './affiliate/index.js'
+import { mapRowItems } from './affiliate/apply.js'
+import { logChange } from './changeLog.js'
 import { escapeHtml, layout, sendEmail, siteUrl, button } from './email.js'
 
 /**
@@ -32,6 +35,15 @@ const REMOVED_PATTERNS = [
   /page not found/i,
 ]
 
+// Structured "out of stock" signals only (shops ship translated texts in every page).
+const OUT_OF_STOCK_PATTERNS = [
+  /property=["'](?:og|product):availability["']\s+content=["'](?:out ?of ?stock|oos|sold ?out)["']/i,
+  /"availability"\s*:\s*"(?:https?:\/\/schema\.org\/)?(?:OutOfStock|SoldOut)"/i,
+  /"(?:isSoldOut|soldOut)"\s*:\s*true/i,
+  /"totalAvailQuantity"\s*:\s*0[,}]/,
+]
+export const OUT_OF_STOCK_PROBLEM = 'אזל מהמלאי'
+
 const ERROR_URL_PATTERNS = [/\/error\//i, /404/, /item-not-found/i, /notfound/i]
 
 const PRODUCT_ID_RE = /\/item\/(\d+)\.html/i
@@ -61,6 +73,8 @@ export function classifyResponse({ status, finalUrl, originalUrl, html }) {
     // AliExpress ships its whole translation table (including "item is not
     // available" messages) inside every page, so strip it before matching.
     const page = html.replace(/"i18nMap"\s*:\s*\{[^}]*\}/g, '')
+    // The page exists but the product cannot be bought right now.
+    if (OUT_OF_STOCK_PATTERNS.some((re) => re.test(page))) return { status: 'broken', problem: OUT_OF_STOCK_PROBLEM }
     if (originalId) {
       const ogTitle = page.match(/property=["']og:title["']\s+content=["']([^"']*)["']/i)
       // A live product page always has a title; a removed one has an empty one.
@@ -412,6 +426,8 @@ ${button(`${siteUrl()}/admin?tab=links`, 'לניהול הקישורים')}`
     subject: groups.length ? `נמצאו ${groups.length} קישורים שבורים — Petite Dreams` : 'כל הקישורים תקינים — Petite Dreams',
     html: layout(inner),
     text: `נבדקו ${counts.total} קישורים שונים. שבורים: ${groups.length}. ${siteUrl()}/admin?tab=links`,
+    // One report per check run and minute — clicking "send" twice does not send twice.
+    idempotencyKey: `link-report:${run.id}:${Math.floor(Date.now() / 60000)}`,
   })
   if (result.sent) {
     unwrap(
@@ -434,6 +450,9 @@ export async function replaceLinkInPackage(checkId, newUrl, { everywhere = false
     : [check]
   const result = await checkLink(newUrl, { delay: 1000 })
   const now = new Date().toISOString()
+  // The replacement link gets its own affiliate link (when the account is connected).
+  const [affiliate] = await convertLinks([newUrl]).catch(() => [null])
+  const reconvert = (item) => (String(item?.link || '').trim() === newUrl && item.affiliateFor !== newUrl ? withAffiliate(item, affiliate) : item)
 
   const swap = (pkg) => {
     if (!pkg) return pkg
@@ -452,9 +471,11 @@ export async function replaceLinkInPackage(checkId, newUrl, { everywhere = false
   for (const row of rows) {
     const pkgRow = unwrap(await db.from('app_packages').select('*').eq('id', row.package_id).single())
     // A theme list: the link is fixed in the main list and every version that uses it.
-    const data = isThemeProductsRowId(row.package_id)
+    const swapped = isThemeProductsRowId(row.package_id)
       ? { ...pkgRow.data, products: swapThemeLink(pkgRow.data?.products, check.url, newUrl)[0] }
       : swap(pkgRow.data)
+    const data = mapRowItems(row.package_id, swapped, reconvert)
+    await logChange(null, { entityId: row.package_id, action: 'link_replaced', summary: `${row.item_name || 'מוצר'}: ${check.url} → ${newUrl}`, before: pkgRow.data, after: data })
     unwrap(
       await db
         .from('app_packages')

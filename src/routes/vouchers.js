@@ -67,17 +67,19 @@ export async function deliverVoucher(voucher, { orderNumber, total, resend = fal
   const template = await getSetting('gift_voucher_email')
   const results = {}
   const configured = emailConfigured()
+  // One send per voucher and recipient; a resend clicked twice within a minute goes out once.
+  const keyFor = (role) => (resend ? `voucher-resend:${voucher.id}:${role}:${Math.floor(Date.now() / 60000)}` : `voucher:${voucher.id}:${role}`)
 
   // Gift email whenever a recipient address was provided (required for email delivery; optional for WhatsApp/self).
   if (voucher.recipient_email && isEmail(voucher.recipient_email)) {
-    results.recipient = await sendEmail({ to: voucher.recipient_email, ...voucherRecipientEmail(voucher, template) })
+    results.recipient = await sendEmail({ to: voucher.recipient_email, ...voucherRecipientEmail(voucher, template), idempotencyKey: keyFor('recipient') })
   }
 
   if (!resend && voucher.buyer_email) {
-    results.buyer = await sendEmail({ to: voucher.buyer_email, ...voucherBuyerEmail(voucher, { orderNumber, total }) })
+    results.buyer = await sendEmail({ to: voucher.buyer_email, ...voucherBuyerEmail(voucher, { orderNumber, total }), idempotencyKey: keyFor('buyer') })
   } else if (resend && voucher.buyer_email) {
     // On resend, buyer gets the shareable gift email (useful when WhatsApp/self was chosen).
-    results.buyer = await sendEmail({ to: voucher.buyer_email, ...voucherRecipientEmail(voucher, template) })
+    results.buyer = await sendEmail({ to: voucher.buyer_email, ...voucherRecipientEmail(voucher, template), idempotencyKey: keyFor('buyer') })
   }
 
   const emailed = Object.values(results).some((r) => r?.sent)

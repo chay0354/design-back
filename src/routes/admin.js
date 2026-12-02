@@ -38,7 +38,8 @@ import {
   restoreWatched,
   unwatch,
 } from '../lib/linkCheck.js'
-import { autoFixBrokenLinks, suggestReplacements } from '../lib/linkSuggest.js'
+import { autoFixBrokenLinks, matchToVisualization, suggestReplacements } from '../lib/linkSuggest.js'
+import { attributeOrders } from '../lib/affiliate/attribution.js'
 
 
 const THEME_KEY_RE = /^(boy|girl|unisex):(0-2|3-5|6-10):[a-z0-9-]{1,60}$/
@@ -885,7 +886,7 @@ router.get(
     let ordersError = ''
     if (aliexpressConfigured()) {
       try {
-        orders = await listAliexpressOrders(from, to)
+        orders = attributeOrders(await listAliexpressOrders(from, to), clicks)
       } catch (err) {
         ordersError = `לא הצלחנו למשוך הזמנות מ-AliExpress: ${err.message}`
       }
@@ -987,6 +988,15 @@ router.post(
 )
 
 /** Working replacement links for one broken link (other packages, cleaned URL, supplier search). */
+router.post(
+  '/links/:id/visual-match',
+  route(async (req, res) => {
+    const image = typeof req.body?.image === 'string' && /^https?:\/\//.test(req.body.image) ? req.body.image : ''
+    const title = typeof req.body?.title === 'string' ? req.body.title.slice(0, 200) : ''
+    res.json(await matchToVisualization(req.params.id, { image, title }))
+  }),
+)
+
 router.get(
   '/links/:id/suggestions',
   route(async (req, res) => {

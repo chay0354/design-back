@@ -317,7 +317,10 @@ export function weightedScore(c, cheapest) {
   const priceValue = Number(String(c.price || '').replace(/[^\d.]/g, '')) || null
   const price = priceValue && cheapest ? Math.min(1, cheapest / priceValue) : 0.5
   const affiliate = c.affiliate === 'converted' ? 1 : 0
-  return Math.round((match * 0.45 + quality * 0.25 + availability * 0.15 + price * 0.1 + affiliate * 0.05) * 100)
+  // The store's positive feedback (when known) adjusts quality: 90% is neutral, 98%+ is full.
+  const store = c.storeRating ? Math.max(0, Math.min(1, (c.storeRating - 90) / 8)) : null
+  const quality2 = store === null ? quality : quality * 0.7 + store * 0.3
+  return Math.round((match * 0.45 + quality2 * 0.25 + availability * 0.15 + price * 0.1 + affiliate * 0.05) * 100)
 }
 
 /** Working replacement links for one broken link row. */
@@ -375,6 +378,7 @@ export async function suggestReplacements(checkId) {
       shipping: result.details?.shipping || 'unknown',
       shippingCost: result.details?.shippingCost || '',
       delivery: result.details?.delivery || '',
+      storeRating: result.details?.storeRating ?? null,
       affiliate: affiliate.get(hit.url) || null,
       verified: result.status === 'ok',
     })
@@ -441,4 +445,50 @@ export async function autoFixBrokenLinks({ exclude = [], budgetMs = 80000 } = {}
   }
 
   return { fixed, attempted, remaining: urls.length - cursor }
+}
+
+/** The room visualizations of the package a link row belongs to (theme rows: every scale × wall). */
+async function visualizationsFor(packageId) {
+  const db = getAdmin()
+  if (String(packageId).startsWith('theme-products:')) {
+    const mediaId = `theme-media:${String(packageId).slice('theme-products:'.length)}`
+    const { data } = await db.from('app_packages').select('data').eq('id', mediaId).maybeSingle()
+    const renders = data?.data?.media?.renders || {}
+    return Object.values(renders).map((slot) => slot?.hero).filter(Boolean)
+  }
+  const { data } = await db.from('app_packages').select('data').eq('id', packageId).maybeSingle()
+  return [data?.data?.heroImage].filter(Boolean)
+}
+
+/**
+ * Does a replacement product fit the package's visualization? (AI, before replacing in bought packages.)
+ * Returns { score 0–100, reason, render } or { score: null, reason } when it cannot be checked.
+ */
+export async function matchToVisualization(checkId, candidate) {
+  const db = getAdmin()
+  const check = unwrap(await db.from('product_link_checks').select('*').eq('id', checkId).single())
+  const renders = await visualizationsFor(check.package_id)
+  if (!renders.length) return { score: null, reason: 'אין הדמיה לחבילה הזו — אין מה להשוות' }
+  if (!geminiConfigured()) return { score: null, reason: 'Gemini לא מחובר', render: renders[0] }
+  if (!candidate?.image) return { score: null, reason: 'אין תמונה למוצר החלופי', render: renders[0] }
+  const [render, product] = await Promise.all([thumbnail(renders[0]), thumbnail(candidate.image)])
+  if (!render || !product) return { score: null, reason: 'לא הצלחנו לטעון את התמונות', render: renders[0] }
+  try {
+    const answer = await geminiJson([
+      {
+        text:
+          `This is a kids' room design visualization. The product "${check.item_name}" (section "${check.category}") appears in it and must be replaced. ` +
+          `Candidate replacement: "${candidate.title || ''}". Judge only whether the candidate keeps the look of the room: color, material, shape and style next to the rest of the design. ` +
+          'Answer JSON: {"score":0-100,"reason":"short reason in Hebrew"}',
+      },
+      { text: 'Room visualization:' },
+      imagePart(render),
+      { text: 'Candidate product:' },
+      imagePart(product),
+    ])
+    const score = Math.max(0, Math.min(100, Number(answer?.score) || 0))
+    return { score, reason: String(answer?.reason || '').slice(0, 200), render: renders[0] }
+  } catch {
+    return { score: null, reason: 'הבדיקה נכשלה', render: renders[0] }
+  }
 }

@@ -95,3 +95,12 @@ test('alternatives: a proven product beats a 5-star rating from a handful of ord
   assert.ok(proven > lucky)
   assert.ok(proven > noShip)
 })
+
+test('alternatives: the store rating from the product page counts in the score', async () => {
+  const { weightedScore } = await import('../src/lib/linkSuggest.js')
+  const base = { matchScore: 85, rating: 4.7, sold: 5000, shipping: 'ok', price: '30' }
+  assert.ok(weightedScore({ ...base, storeRating: 98.5 }, 30) > weightedScore({ ...base, storeRating: 88 }, 30))
+  const { aliexpressAvailability } = await import('../src/lib/linkCheck.js')
+  const details = aliexpressAvailability('<script>{"storeModule":{"positiveRate":"96.8%"}}</script>', 'https://www.aliexpress.com/item/1.html')
+  assert.equal(details.storeRating, 96.8)
+})

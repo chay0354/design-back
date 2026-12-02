@@ -96,6 +96,9 @@ export function aliexpressAvailability(page, url) {
       details.delivery = max ? `${min && min !== max ? `${min}–` : ''}${max} ימים` : ''
     }
   }
+  // The store's positive feedback, when the page shows it (e.g. "positiveRate":"96.8%").
+  const rate = page.match(/"(?:positiveRate|sellerPositiveRate|storePositiveRate)"\s*:\s*"?(\d{2,3}(?:\.\d+)?)\s*%?"?/)?.[1]
+  if (rate && Number(rate) <= 100) details.storeRating = Number(rate)
   return details
 }
 

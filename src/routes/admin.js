@@ -1,3 +1,4 @@
+import { addStudioItem, deleteFolder, deleteStudioItem, importRaindropCsv, saveFolder, studioState, updateStudioItem } from '../lib/studio.js'
 import { purchaseCounts } from '../lib/purchases.js'
 import { DEFAULT_PROMPTS, generateDesignVariant, getAiSettings, saveAiSettings } from '../lib/aiDesign.js'
 import { isAllowedOrigin } from '../lib/origins.js'
@@ -774,6 +775,63 @@ router.post(
     unwrap(await db.from('app_packages').update({ data: entry.before, updated_at: new Date().toISOString() }).eq('id', entry.entity_id))
     await logChange(req, { entityId: entry.entity_id, action: 'restored', summary: `שוחזר למצב שלפני: ${entry.summary || entry.action}`, before: current.data, after: entry.before })
     res.json({ ok: true })
+  }),
+)
+
+// ---------------------------------------------------------------------------
+// Design studio (phone + desktop)
+// ---------------------------------------------------------------------------
+
+router.get(
+  '/studio',
+  route(async (_req, res) => {
+    res.json(await studioState())
+  }),
+)
+
+router.post(
+  '/studio/items',
+  route(async (req, res) => {
+    res.json({ item: await addStudioItem(req.body || {}) })
+  }),
+)
+
+router.patch(
+  '/studio/items/:id',
+  route(async (req, res) => {
+    const item = await updateStudioItem(req.params.id, req.body || {})
+    if (!item) throw new HttpError(404, 'הפריט לא נמצא')
+    res.json({ item })
+  }),
+)
+
+router.delete(
+  '/studio/items/:id',
+  route(async (req, res) => {
+    await deleteStudioItem(req.params.id)
+    res.json({ ok: true })
+  }),
+)
+
+router.post(
+  '/studio/folders',
+  route(async (req, res) => {
+    res.json({ folders: await saveFolder(req.body || {}) })
+  }),
+)
+
+router.delete(
+  '/studio/folders/:id',
+  route(async (req, res) => {
+    res.json({ folders: await deleteFolder(req.params.id) })
+  }),
+)
+
+/** Import bookmarks exported from Raindrop (CSV). */
+router.post(
+  '/studio/import',
+  route(async (req, res) => {
+    res.json(await importRaindropCsv(req.body?.csv))
   }),
 )
 

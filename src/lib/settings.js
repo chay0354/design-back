@@ -31,6 +31,8 @@ export const DEFAULT_SETTINGS = {
   link_alerts: { email: true },
   // Products replaced while temporarily unavailable — still checked, to offer bringing them back.
   watched_products: [],
+  // Design studio (/studio): saved products, images and notes in folders and packages.
+  studio: { items: [], folders: [] },
 }
 
 export async function getSetting(key) {

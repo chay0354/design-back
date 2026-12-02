@@ -47,7 +47,7 @@ app.use(
 const smallJson = express.json({ limit: '200kb' })
 const photoJson = express.json({ limit: '4mb' })
 // Routes that receive images (room photo, admin image classification) get a larger body limit.
-const PHOTO_ROUTES = new Set(['/api/rooms/visualize', '/api/admin/media/classify'])
+const PHOTO_ROUTES = new Set(['/api/rooms/visualize', '/api/admin/media/classify', '/api/admin/studio/import'])
 app.use((req, res, next) => (PHOTO_ROUTES.has(req.path) ? photoJson : smallJson)(req, res, next))
 
 app.get('/', (_req, res) => {

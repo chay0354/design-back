@@ -67,7 +67,14 @@ export function parseProductHtml(html, url) {
   } catch {
     // keep empty
   }
+  // Variants offered (colors / sizes) and the product's dimensions, when the page lists them.
+  const variants = [...new Set([...html.matchAll(/"propertyValue(?:DisplayName|Name)"\s*:\s*"([^"]{1,60})"/g)].map((m) => decode(m[1])))].slice(0, 20)
+  const dims = [...html.matchAll(/"attrName"\s*:\s*"([^"]{1,40})"\s*,\s*"attrValue"\s*:\s*"([^"]{1,80})"/g)]
+    .filter((m) => /size|dimension|measure|length|width|height|מיד/i.test(m[1]))
+    .map((m) => `${decode(m[1])}: ${decode(m[2])}`)
   return {
+    variants,
+    dimensions: [...new Set(dims)].slice(0, 4).join(' · '),
     title: title.slice(0, 300),
     image: extractImageFromHtml(html) || '',
     price: decode(priceText).slice(0, 40),
@@ -78,7 +85,7 @@ export function parseProductHtml(html, url) {
 }
 
 async function inspectOne(url) {
-  const result = { url, key: productKey(url), title: '', image: '', price: '', currency: '', available: null, supplier: '', problem: '' }
+  const result = { url, key: productKey(url), title: '', image: '', price: '', currency: '', available: null, supplier: '', variants: [], dimensions: '', problem: '' }
   try {
     // Short links (s.click / a.aliexpress) — learn the item id first.
     if (!result.key.startsWith('aliexpress:') && /aliexpress\./i.test(url)) {

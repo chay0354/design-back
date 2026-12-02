@@ -16,6 +16,8 @@ test('product details are read from the page', () => {
     <meta property="og:price:amount" content="42.90"><meta property="og:price:currency" content="ILS">
     <meta property="og:availability" content="instock"></head></html>`
   assert.deepEqual(parseProductHtml(html, 'https://he.aliexpress.com/item/1.html'), {
+    variants: [],
+    dimensions: '',
     title: 'Kids Cloud Night Lamp & Light',
     image: 'https://ae01.alicdn.com/kf/lamp.jpg',
     price: '42.90',
@@ -24,4 +26,11 @@ test('product details are read from the page', () => {
     supplier: 'he.aliexpress.com',
   })
   assert.equal(parseProductHtml('<meta property="og:availability" content="out of stock">', 'https://x.com/p').available, false)
+})
+
+test('variants and dimensions are read when the page lists them', () => {
+  const html = '<script>{"skuPropertyValues":[{"propertyValueDisplayName":"Beige"},{"propertyValueDisplayName":"Blue"},{"propertyValueDisplayName":"Beige"}],"props":[{"attrName":"Size","attrValue":"30x40cm"},{"attrName":"Material","attrValue":"Wood"}]}</script>'
+  const info = parseProductHtml(html, 'https://he.aliexpress.com/item/1.html')
+  assert.deepEqual(info.variants, ['Beige', 'Blue'])
+  assert.equal(info.dimensions, 'Size: 30x40cm')
 })

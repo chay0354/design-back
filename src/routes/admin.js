@@ -1,3 +1,5 @@
+import { DEFAULT_RENDER_PROMPT, DEFAULT_TEASER_PROMPT, generateDesignVariant, getAiSettings, saveAiSettings } from '../lib/aiDesign.js'
+import { isAllowedOrigin } from '../lib/origins.js'
 import { withoutTestOrders } from '../lib/testOrders.js'
 import { logChange } from '../lib/changeLog.js'
 import { affiliateStatus, convertLinks } from '../lib/affiliate/index.js'
@@ -689,6 +691,50 @@ async function purchaseCounts() {
   }
   return counts
 }
+
+// ---------------------------------------------------------------------------
+// AI visualizations and teasers (drafts for approval)
+// ---------------------------------------------------------------------------
+
+router.get(
+  '/ai/settings',
+  route(async (_req, res) => {
+    res.json({ ...(await getAiSettings()), defaults: { render: DEFAULT_RENDER_PROMPT, teaser: DEFAULT_TEASER_PROMPT } })
+  }),
+)
+
+router.put(
+  '/ai/settings',
+  route(async (req, res) => {
+    await saveAiSettings(req.body || {})
+    res.json(await getAiSettings())
+  }),
+)
+
+/** One AI version (render or teaser) from a source image; returned as a draft image URL. */
+router.post(
+  '/ai/generate',
+  route(async (req, res) => {
+    const body = req.body || {}
+    if (!['render', 'teaser'].includes(body.kind)) throw new HttpError(400, 'סוג לא תקין')
+    const origin = req.headers.origin
+    const siteOrigin = origin && isAllowedOrigin(origin) ? origin : (process.env.FRONTEND_URL || 'https://petite-dreams.com').replace(/\/$/, '')
+    const result = await generateDesignVariant(
+      {
+        kind: body.kind,
+        sourceUrl: requireString(body.sourceUrl, 'sourceUrl', { max: 2000 }),
+        themeName: String(body.themeName || '').slice(0, 120),
+        themeNote: String(body.themeNote || '').slice(0, 1000),
+        scale: body.scale,
+        wall: body.wall === 'covering' ? 'covering' : 'paint',
+        refs: body.refs || {},
+        fixNote: String(body.fixNote || '').slice(0, 1000),
+      },
+      { siteOrigin, isAllowedOrigin },
+    )
+    res.json(result)
+  }),
+)
 
 // ---------------------------------------------------------------------------
 // Change history (admin_change_log) and restore

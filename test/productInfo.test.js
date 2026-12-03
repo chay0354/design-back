@@ -34,3 +34,15 @@ test('variants and dimensions are read when the page lists them', () => {
   assert.deepEqual(info.variants, ['Beige', 'Blue'])
   assert.equal(info.dimensions, 'Size: 30x40cm')
 })
+
+test('product models: names, pictures and the SKU that opens the page with the model selected', async () => {
+  const { parseVariants, linkWithSku } = await import('../src/lib/productInfo.js')
+  const html = `{"skuPropertyValues":[{"propertyValueDisplayName":"Beige","propertyValueId":200003699,"skuPropertyImagePath":"//ae01.alicdn.com/kf/beige.jpg"},{"propertyValueDisplayName":"Grey","propertyValueId":193,"skuPropertyImagePath":"//ae01.alicdn.com/kf/grey.jpg"}],
+  "skuPriceList":[{"skuPropIds":"200003699","skuAttr":"14:200003699#Beige","skuId":12000011111},{"skuPropIds":"193","skuAttr":"14:193#Grey","skuId":12000022222}]}`
+  const variants = parseVariants(html)
+  assert.deepEqual(variants.map((v) => [v.name, v.image, v.skuId]), [
+    ['Beige', 'https://ae01.alicdn.com/kf/beige.jpg', '12000011111'],
+    ['Grey', 'https://ae01.alicdn.com/kf/grey.jpg', '12000022222'],
+  ])
+  assert.equal(linkWithSku('https://he.aliexpress.com/item/1005001.html?spm=x', '12000022222'), 'https://www.aliexpress.com/item/1005001.html?sku_id=12000022222')
+})

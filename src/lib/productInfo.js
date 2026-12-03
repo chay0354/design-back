@@ -2,6 +2,7 @@ import { extractImageFromHtml, fetchPageHtml, resolveItemIdFromRedirect } from '
 import crypto from 'node:crypto'
 import { geminiConfigured, geminiJson } from './gemini.js'
 import { getAdmin } from './supabaseAdmin.js'
+import sharp from 'sharp'
 
 /**
  * Product details from a shop link (admin › "הדבקת לינקים"): name, image, price,
@@ -151,7 +152,58 @@ export async function productGallery(url) {
   if (list) for (const m of list.matchAll(/"([^"]+)"/g)) images.add(m[1].startsWith('//') ? `https:${m[1]}` : m[1])
   const og = extractImageFromHtml(html)
   if (og) images.add(og)
-  return [...images].filter((u) => /^https?:\/\//.test(u)).slice(0, 12)
+  const variants = parseVariants(html)
+  return {
+    images: [...images].filter((u) => /^https?:\/\//.test(u)).slice(0, 12),
+    variants,
+  }
+}
+
+const absolute = (u) => (u.startsWith('//') ? `https:${u}` : u)
+
+/**
+ * The models / colors of an AliExpress product: name, picture and the SKU that opens the page
+ * with that model already selected (…/item/<id>.html?sku_id=<sku>).
+ */
+export function parseVariants(html) {
+  const text = String(html || '')
+  const values = []
+  const seen = new Set()
+  for (const m of text.matchAll(/"skuPropertyImagePath"\s*:\s*"([^"]+)"/g)) {
+    // The model's own JSON object: from its opening brace to its closing one.
+    const start = text.lastIndexOf('{', m.index)
+    const end = text.indexOf('}', m.index)
+    const around = text.slice(start < 0 ? Math.max(0, m.index - 300) : start, end < 0 ? m.index + 300 : end)
+    const name = decode(around.match(/"propertyValueDisplayName"\s*:\s*"([^"]{1,80})"/)?.[1] || around.match(/"propertyValueName"\s*:\s*"([^"]{1,80})"/)?.[1] || '')
+    const valueId = around.match(/"propertyValueId(?:Long)?"\s*:\s*"?(\d+)/)?.[1] || ''
+    const image = absolute(m[1])
+    const key = valueId || image
+    if (!name || seen.has(key)) continue
+    seen.add(key)
+    values.push({ name, image, valueId })
+  }
+  // SKU ids by the property values they are made of.
+  const skus = []
+  for (const m of text.matchAll(/"skuPropIds"\s*:\s*"([\d,]+)"[^{}]{0,400}?"skuId(?:Str)?"\s*:\s*"?(\d+)/g)) skus.push({ props: m[1].split(','), skuId: m[2] })
+  for (const m of text.matchAll(/"skuAttr"\s*:\s*"([^"]+)"[^{}]{0,400}?"skuId(?:Str)?"\s*:\s*"?(\d+)/g)) {
+    skus.push({ props: [...m[1].matchAll(/:(\d+)/g)].map((x) => x[1]), skuId: m[2] })
+  }
+  for (const m of text.matchAll(/"path"\s*:\s*"([^"]+)"[^{}]{0,200}?"skuIdStr"\s*:\s*"(\d+)"/g)) {
+    skus.push({ props: [...m[1].matchAll(/:(\d+)/g)].map((x) => x[1]), skuId: m[2] })
+  }
+  return values.slice(0, 24).map((v) => ({ ...v, skuId: v.valueId ? skus.find((s) => s.props.includes(v.valueId))?.skuId || '' : '' }))
+}
+
+/** The product link with a model selected (keeps the product id; the affiliate link is made from it). */
+export function linkWithSku(url, skuId) {
+  try {
+    const parsed = new URL(url)
+    const id = parsed.pathname.match(/\/item\/(\d+)\.html/)?.[1]
+    if (!id || !skuId) return url
+    return `https://www.aliexpress.com/item/${id}.html?sku_id=${skuId}`
+  } catch {
+    return url
+  }
 }
 
 /**
@@ -163,13 +215,17 @@ export async function storeProductImage(url) {
   const res = await fetch(url, { signal: AbortSignal.timeout(15000) })
   if (!res.ok) throw new Error(`לא הצלחנו להוריד את התמונה (${res.status})`)
   const type = (res.headers.get('content-type') || '').split(';')[0].trim()
-  if (!/^image\/(jpeg|png|webp|avif)$/.test(type)) throw new Error('הקובץ אינו תמונה נתמכת')
+  if (!/^image\/(jpeg|png|webp|avif|gif)$/.test(type)) throw new Error('הקובץ אינו תמונה נתמכת')
   const buffer = Buffer.from(await res.arrayBuffer())
-  if (buffer.length > 8 * 1024 * 1024) throw new Error('התמונה גדולה מדי')
-  const ext = type === 'image/png' ? 'png' : type === 'image/webp' ? 'webp' : type === 'image/avif' ? 'avif' : 'jpg'
-  const path = `products/${crypto.createHash('sha1').update(url).digest('hex')}.${ext}`
+  if (buffer.length > 12 * 1024 * 1024) throw new Error('התמונה גדולה מדי')
+  return saveJpeg(buffer, `products/${crypto.createHash('sha1').update(url).digest('hex')}.jpg`)
+}
+
+/** Any image → a JPEG in the site's storage (white behind transparent parts, at most 1600px). */
+export async function saveJpeg(buffer, path) {
+  const jpeg = await sharp(buffer).rotate().resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true }).flatten({ background: '#ffffff' }).jpeg({ quality: 88, mozjpeg: true }).toBuffer()
   const storage = getAdmin().storage.from('package-images')
-  const { error } = await storage.upload(path, buffer, { contentType: type, upsert: true })
+  const { error } = await storage.upload(path, jpeg, { contentType: 'image/jpeg', upsert: true })
   if (error) throw error
   return storage.getPublicUrl(path).data.publicUrl
 }

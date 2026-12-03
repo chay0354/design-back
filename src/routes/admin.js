@@ -8,6 +8,7 @@ import { affiliateStatus, convertLinks } from '../lib/affiliate/index.js'
 import { aliexpressConfigured, listAliexpressOrders } from '../lib/affiliate/aliexpress.js'
 import { convertAllStoredLinks } from '../lib/affiliate/apply.js'
 import { inspectProducts, productGallery, storeProductImage } from '../lib/productInfo.js'
+import { cleanProductImage } from '../lib/productImageClean.js'
 import { classifyThemeImages } from '../lib/gemini.js'
 import { versionForPackageId } from '../lib/themeProducts.js'
 import { Router } from 'express'
@@ -956,7 +957,8 @@ router.get(
   '/products/gallery',
   route(async (req, res) => {
     const url = requireString(req.query.url, 'url', { max: 2000 })
-    res.json({ images: await productGallery(url) })
+    const { images, variants } = await productGallery(url)
+    res.json({ images, variants })
   }),
 )
 
@@ -965,6 +967,14 @@ router.post(
   '/products/store-image',
   route(async (req, res) => {
     res.json({ url: await storeProductImage(requireString(req.body?.url, 'url', { max: 2000 })) })
+  }),
+)
+
+/** AI cleanup of a product photo: white background, no captions/arrows/logos; original kept. */
+router.post(
+  '/products/clean-image',
+  route(async (req, res) => {
+    res.json(await cleanProductImage(requireString(req.body?.url, 'url', { max: 2000 })))
   }),
 )
 

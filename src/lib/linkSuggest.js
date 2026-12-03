@@ -4,6 +4,7 @@ import { geminiConfigured, geminiJson, imagePart } from './gemini.js'
 import { fetchAll, getAdmin, unwrap } from './supabaseAdmin.js'
 import { checkLink, replaceLinkInPackage } from './linkCheck.js'
 import { fetchHtmlViaScrapingBee } from '../scraperFetch.js'
+import { generateWithFallback } from './geminiModels.js'
 
 /**
  * Finds a working replacement for a broken product link.
@@ -97,6 +98,41 @@ export function urlVariants(url) {
 function baseHost(hostname) {
   const parts = hostname.replace(/^www\./, '').split('.')
   return parts.length > 2 ? parts.slice(-2).join('.') : parts.join('.')
+}
+
+/**
+ * A second way to find candidates: a Google search through Gemini (works without the scraping service).
+ * Returns AliExpress product pages it names; every one is still checked live before it is suggested.
+ */
+export async function searchWithGemini({ name, notes, query }) {
+  if (!geminiConfigured()) return []
+  try {
+    const { json } = await generateWithFallback(
+      'text',
+      {
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text:
+                  `Find up to 8 AliExpress product pages (aliexpress.com/item/<id>.html) that sell this product or a very close equivalent for a kids' room: ` +
+                  `"${query || name}"${notes ? ` (${notes})` : ''}. Prefer listings with many orders and good ratings that ship to Israel. ` +
+                  'Answer only with the URLs, one per line.',
+              },
+            ],
+          },
+        ],
+        tools: [{ google_search: {} }],
+      },
+      { timeoutMs: 40000 },
+    )
+    const text = (json.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('\n')
+    const ids = [...new Set([...text.matchAll(/aliexpress\.[a-z.]+\/item\/(\d{10,})/gi)].map((m) => m[1]))]
+    return ids.slice(0, 8).map((id) => ({ url: `https://www.aliexpress.com/item/${id}.html`, title: '' }))
+  } catch {
+    return []
+  }
 }
 
 /** Product ids and titles from an AliExpress search results page. */
@@ -354,13 +390,23 @@ export async function suggestReplacements(checkId) {
 
   // 3. Search by the stored image (the same product from other sellers first), then rank.
   const query = await searchQueryFromImage({ name: original.name, notes, image: original.image }, textQuery)
-  const ranked = (await rankByMatch({ name: original.name, notes, image: original.image, category: check.category }, (await searchSupplier({ query, url: check.url })).slice(0, 10)))
+  const diagnostics = []
+  let candidates = (await searchSupplier({ query, url: check.url })).slice(0, 10)
+  diagnostics.push(`חיפוש באתר הספק: ${candidates.length} תוצאות${process.env.SCRAPINGBEE_API_KEY ? '' : ' (שירות הסריקה לא מוגדר)'}`)
+  if (candidates.length < 4 && /aliexpress\./i.test(check.url)) {
+    const extra = (await searchWithGemini({ name: original.name, notes, query })).filter((c) => !candidates.some((x) => x.url === c.url))
+    diagnostics.push(`חיפוש Google דרך Gemini: ${extra.length} תוצאות`)
+    candidates = [...candidates, ...extra].slice(0, 10)
+  }
+  const matched = await rankByMatch({ name: original.name, notes, image: original.image, category: check.category }, candidates)
+  const ranked = matched
     .filter((hit) => !hit.match || hit.match.score >= MIN_MATCH_SCORE)
     .sort((a, b) => (b.match?.score ?? 0) - (a.match?.score ?? 0))
     .slice(0, 6)
 
   // Check the best ones as a shopper in Israel: open, in stock, ships here, shipping cost and time.
   const affiliate = ranked.length ? new Map((await convertLinks(ranked.map((h) => h.url)).catch(() => [])).map((r) => [r.url, r.status])) : new Map()
+  diagnostics.push(`אחרי סינון התאמה לעיצוב: ${ranked.length}`)
   const enriched = []
   for (const hit of ranked) {
     const result = await checkLink(hit.url, { delay: 800 })
@@ -383,6 +429,7 @@ export async function suggestReplacements(checkId) {
       verified: result.status === 'ok',
     })
   }
+  diagnostics.push(`אחרי בדיקת זמינות ומשלוח לישראל: ${enriched.length}`)
   const prices = enriched.map((c) => Number(String(c.price).replace(/[^\d.]/g, ''))).filter((n) => n > 0)
   const cheapest = prices.length ? Math.min(...prices) : null
   enriched
@@ -401,7 +448,7 @@ export async function suggestReplacements(checkId) {
       }),
     )
 
-  return { suggestions, original: { name: original.name, image: original.image, notes } }
+  return { suggestions, original: { name: original.name, image: original.image, notes }, diagnostics }
 }
 
 /**

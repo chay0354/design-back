@@ -412,7 +412,8 @@ export async function processRun(run, { budgetMs = 45000 } = {}) {
             problem,
             consecutive_failures: failures,
             first_failed_at: firstFailedAt(row, result, now),
-            handled_at: result.status === 'ok' ? null : row.handled_at,
+            // A new check clears "handled": a link that is still broken shows up again as open.
+            handled_at: null,
             last_checked_at: now,
           },
           availabilityColumns(row, status, problem, result, now),

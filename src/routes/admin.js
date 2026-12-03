@@ -40,6 +40,7 @@ import {
 } from '../lib/linkCheck.js'
 import { autoFixBrokenLinks, matchToVisualization, suggestReplacements } from '../lib/linkSuggest.js'
 import { attributeOrders } from '../lib/affiliate/attribution.js'
+import { repairImages } from '../lib/imagesRepair.js'
 import { checkGemini } from '../lib/geminiModels.js'
 
 
@@ -389,7 +390,33 @@ async function loadOrders(query) {
   for (let i = 0; i < ids.length; i += 200) {
     items.push(...(await fetchAll('order_items', (q) => q.select('*').in('order_id', ids.slice(i, i + 200)))))
   }
-  const withItems = orders.map((order) => ({ ...order, items: items.filter((it) => it.order_id === order.id) }))
+  // Older orders (before the name field) show the account's name — never just the email.
+  const isEmail = (v) => /@/.test(String(v || ''))
+  const missing = [...new Set(orders.filter((o) => !o.customer_name && o.user_id).map((o) => o.user_id))]
+  const profileNames = new Map()
+  for (let i = 0; i < missing.length; i += 200) {
+    try {
+      const profiles = await fetchAll('petite_profiles', (q) => q.select('id, name').in('id', missing.slice(i, i + 200)))
+      for (const p of profiles) if (p.name && !isEmail(p.name)) profileNames.set(p.id, p.name)
+    } catch {
+      break
+    }
+  }
+  const voucherOrders = orders.filter((o) => !o.customer_name && o.kind === 'voucher').map((o) => o.id)
+  const giverNames = new Map()
+  if (voucherOrders.length) {
+    try {
+      const vouchers = await fetchAll('gift_vouchers', (q) => q.select('order_id, giver_name').in('order_id', voucherOrders))
+      for (const v of vouchers) if (v.giver_name && !isEmail(v.giver_name)) giverNames.set(v.order_id, v.giver_name)
+    } catch {
+      // vouchers table shape differs: names stay as they are
+    }
+  }
+  const withItems = orders.map((order) => ({
+    ...order,
+    customer_name: order.customer_name || profileNames.get(order.user_id) || giverNames.get(order.id) || null,
+    items: items.filter((it) => it.order_id === order.id),
+  }))
   // Search by customer name, child name, email or order number.
   const q = String(query.q || '').trim().toLowerCase()
   if (!q) return withItems
@@ -904,6 +931,14 @@ router.get(
   }),
 )
 
+/** Broken images in the packages: report, or (apply) copy what still loads and drop what is gone. */
+router.post(
+  '/images/repair',
+  route(async (req, res) => {
+    res.json(await repairImages({ apply: req.body?.apply === true }))
+  }),
+)
+
 /** Product details from shop links: name, image, price, availability, supplier, AI name suggestion. */
 router.post(
   '/products/inspect',
@@ -1009,8 +1044,8 @@ router.post(
 router.get(
   '/links/:id/suggestions',
   route(async (req, res) => {
-    const { suggestions, original } = await suggestReplacements(req.params.id)
-    res.json({ suggestions, original })
+    const { suggestions, original, diagnostics } = await suggestReplacements(req.params.id)
+    res.json({ suggestions, original, diagnostics })
   }),
 )
 

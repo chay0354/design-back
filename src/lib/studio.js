@@ -72,7 +72,8 @@ export async function saveFolder({ id, name }) {
   const clean = str(name, 80).trim()
   if (!clean) return state.folders
   if (id) state.folders = state.folders.map((f) => (f.id === id ? { ...f, name: clean } : f))
-  else state.folders.push({ id: crypto.randomUUID().slice(0, 8), name: clean })
+  // The same name twice (e.g. a double tap) keeps one folder.
+  else if (!state.folders.some((f) => f.name.trim().toLowerCase() === clean.toLowerCase())) state.folders.push({ id: crypto.randomUUID().slice(0, 8), name: clean })
   await save(state)
   return state.folders
 }

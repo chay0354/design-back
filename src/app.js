@@ -18,6 +18,7 @@ import roomRoutes from './routes/rooms.js'
 import authRoutes from './routes/auth.js'
 import { isAllowedOrigin } from './lib/origins.js'
 import { aiState } from './lib/geminiModels.js'
+import { emailConfigured } from './lib/email.js'
 
 function getSupabase() {
   const supabaseUrl = process.env.SUPABASE_URL
@@ -149,6 +150,7 @@ app.get('/api/health', async (_req, res) => {
       version: (process.env.VERCEL_GIT_COMMIT_SHA || 'local').slice(0, 7),
       scraping,
       ai,
+      email: emailConfigured() ? 'configured' : 'missing',
     })
   } catch (err) {
     res.status(500).json({ ok: false, supabase: String(err) })

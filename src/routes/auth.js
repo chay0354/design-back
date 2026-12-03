@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { getAdmin, unwrap } from '../lib/supabaseAdmin.js'
 import { HttpError, requireString, route } from '../lib/http.js'
+import { button, emailConfigured, layout, sendEmail, siteUrl } from '../lib/email.js'
 
 const router = Router()
 
@@ -93,6 +94,48 @@ router.post(
 
     await ensureProfile(admin, userId, email)
     res.json({ ok: true })
+  }),
+)
+
+/**
+ * Password reset email in the business's look and from its address (instead of Supabase's generic mail).
+ * Always answers the same way, so the form does not reveal which addresses have an account.
+ */
+router.post(
+  '/reset-password',
+  route(async (req, res) => {
+    const email = normalizeEmail(req.body?.email)
+    if (!emailConfigured()) {
+      res.json({ sent: false, reason: 'email-not-configured' })
+      return
+    }
+    const base = siteUrl()
+    const { data, error } = await getAdmin().auth.admin.generateLink({
+      type: 'recovery',
+      email,
+      options: { redirectTo: `${base}/reset-password` },
+    })
+    const link = data?.properties?.action_link
+    if (error || !link) {
+      // No such user (or Supabase refused): same answer to the browser.
+      res.json({ sent: true })
+      return
+    }
+    const result = await sendEmail({
+      to: email,
+      subject: 'בחירת סיסמה חדשה · Petite Dreams',
+      html: layout(
+        `<h1 style="font-size:22px;font-weight:normal;color:#3C3834;margin:0 0 12px;">בחירת סיסמה חדשה</h1>
+<p style="font-size:15px;line-height:1.8;color:#544D47;margin:0 0 20px;">קיבלנו בקשה לאיפוס הסיסמה לאזור האישי שלכם ב-Petite Dreams. לחצו על הכפתור כדי לבחור סיסמה חדשה:</p>
+${button(link, 'בחירת סיסמה חדשה')}
+<p style="font-size:13px;line-height:1.7;color:#7E7469;margin:20px 0 0;">הקישור תקף לזמן מוגבל. אם לא ביקשתם לאפס את הסיסמה, אפשר פשוט להתעלם מהמייל הזה.</p>`,
+        { preheader: 'קישור לבחירת סיסמה חדשה לאזור האישי' },
+      ),
+      text: `קיבלנו בקשה לאיפוס הסיסמה לאזור האישי ב-Petite Dreams.\nלבחירת סיסמה חדשה: ${link}\nאם לא ביקשתם — אפשר להתעלם.`,
+      idempotencyKey: `reset-${email}-${Math.floor(Date.now() / 60000)}`,
+    })
+    // If our mail service failed, the site falls back to Supabase's own reset mail.
+    res.json({ sent: result?.sent !== false })
   }),
 )
 

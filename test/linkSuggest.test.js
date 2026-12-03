@@ -104,3 +104,21 @@ test('alternatives: the store rating from the product page counts in the score',
   const details = aliexpressAvailability('<script>{"storeModule":{"positiveRate":"96.8%"}}</script>', 'https://www.aliexpress.com/item/1.html')
   assert.equal(details.storeRating, 96.8)
 })
+
+test('alternatives: Gemini web search returns AliExpress product pages named in its answer', async () => {
+  process.env.GEMINI_API_KEY = 'test'
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    const u = String(url)
+    if (u.includes('/models?')) return new Response(JSON.stringify({ models: [{ name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] }] }))
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'https://www.aliexpress.com/item/1005001111111111.html\nhttps://he.aliexpress.com/item/1005002222222222.html?spm=x\nnot a link' }] } }] }))
+  }
+  try {
+    const { searchWithGemini } = await import('../src/lib/linkSuggest.js')
+    const found = await searchWithGemini({ name: 'מנורת ענן', query: 'cloud night light' })
+    assert.deepEqual(found.map((f) => f.url), ['https://www.aliexpress.com/item/1005001111111111.html', 'https://www.aliexpress.com/item/1005002222222222.html'])
+  } finally {
+    globalThis.fetch = realFetch
+    delete process.env.GEMINI_API_KEY
+  }
+})

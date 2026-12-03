@@ -13,7 +13,12 @@ export async function purchaseCounts() {
       for (const { package_id: packageId } of items) {
         counts.set(packageId, (counts.get(packageId) || 0) + 1)
         const version = versionForPackageId(packageId)
-        if (version) counts.set(version.rowId, (counts.get(version.rowId) || 0) + 1)
+        if (version) {
+          counts.set(version.rowId, (counts.get(version.rowId) || 0) + 1)
+          // Age-wide products appear in every package of the age group, so its purchases count for them too.
+          const ageRow = `age-shared:${version.ageId}`
+          counts.set(ageRow, (counts.get(ageRow) || 0) + 1)
+        }
       }
     }
   } catch {

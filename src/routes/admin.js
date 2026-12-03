@@ -43,6 +43,8 @@ import { autoFixBrokenLinks, matchToVisualization, suggestReplacements } from '.
 import { attributeOrders } from '../lib/affiliate/attribution.js'
 import { repairImages } from '../lib/imagesRepair.js'
 import { checkGemini } from '../lib/geminiModels.js'
+import { busyTimes, connectUrl, connectionStatus, disconnect } from '../lib/googleCalendar.js'
+import { availableSlots, getConsultSettings, saveConsultSettings } from '../lib/consult.js'
 
 
 const THEME_KEY_RE = /^(boy|girl|unisex):(0-2|3-5|6-10):[a-z0-9-]{1,60}$/
@@ -718,6 +720,64 @@ router.get(
 // ---------------------------------------------------------------------------
 // AI visualizations and teasers (drafts for approval)
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Personal consult: Google Calendar connection and service settings
+// ---------------------------------------------------------------------------
+
+router.get(
+  '/google/status',
+  route(async (_req, res) => {
+    res.json(await connectionStatus())
+  }),
+)
+
+router.get(
+  '/google/connect-url',
+  route(async (_req, res) => {
+    res.json({ url: connectUrl() })
+  }),
+)
+
+router.post(
+  '/google/disconnect',
+  route(async (_req, res) => {
+    await disconnect()
+    res.json(await connectionStatus())
+  }),
+)
+
+/** Reads the connected calendar once (busy times in the next week) to prove the connection works. */
+router.post(
+  '/google/test',
+  route(async (_req, res) => {
+    const now = new Date()
+    const busy = await busyTimes(now, new Date(now.getTime() + 7 * 86400000))
+    res.json({ ok: true, busyCount: busy.length })
+  }),
+)
+
+router.get(
+  '/consult/settings',
+  route(async (_req, res) => {
+    res.json({ settings: await getConsultSettings(), google: await connectionStatus() })
+  }),
+)
+
+router.put(
+  '/consult/settings',
+  route(async (req, res) => {
+    res.json({ settings: await saveConsultSettings(req.body || {}) })
+  }),
+)
+
+/** The free slots customers would see now (preview for the admin). */
+router.get(
+  '/consult/slots',
+  route(async (_req, res) => {
+    res.json(await availableSlots())
+  }),
+)
 
 /** Is the AI connected? Key, available models and a tiny live call. */
 router.get(

@@ -19,6 +19,8 @@ import authRoutes from './routes/auth.js'
 import { isAllowedOrigin } from './lib/origins.js'
 import { aiState } from './lib/geminiModels.js'
 import { emailConfigured } from './lib/email.js'
+import { consultPublicRoutes, googleCallbackRoute } from './routes/consult.js'
+import { googleConfigured } from './lib/googleCalendar.js'
 
 function getSupabase() {
   const supabaseUrl = process.env.SUPABASE_URL
@@ -151,6 +153,7 @@ app.get('/api/health', async (_req, res) => {
       scraping,
       ai,
       email: emailConfigured() ? 'configured' : 'missing',
+      google: googleConfigured() ? 'configured' : 'missing',
     })
   } catch (err) {
     res.status(500).json({ ok: false, supabase: String(err) })
@@ -163,6 +166,8 @@ app.use('/api/rooms', roomRoutes)
 app.use('/api/auth', authRoutes)
 app.use('/api/g', shareRouter)
 app.use('/api', trackingRoutes)
+app.use('/api/admin/google/callback', googleCallbackRoute)
+app.use('/api/consult', consultPublicRoutes)
 app.use('/api/admin', adminRoutes)
 app.use('/api/cron', cronRoutes)
 

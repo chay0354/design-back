@@ -8,7 +8,7 @@ export const consultPublicRoutes = Router()
 consultPublicRoutes.get(
   '/config',
   route(async (_req, res) => {
-    res.set('Cache-Control', 'public, max-age=60')
+    res.set('Cache-Control', 'public, max-age=0, s-maxage=10')
     res.json(await publicConsultConfig())
   }),
 )

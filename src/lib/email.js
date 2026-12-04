@@ -139,84 +139,263 @@ export function receivedPackagesLine(names, count) {
   return `${verb} ${packagesPhrase(count)} לחדרי הילדים`
 }
 
-/** The designed voucher card used in emails (and mirrored on the site). No price, ever. */
-export function voucherCardHtml(voucher) {
-  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E7D9C8;border-radius:14px;background:#FBF8F3;">
-<tr><td style="padding:22px 18px;text-align:center;">
-<img src="${siteUrl()}/assets/logo-full.png" alt="Petite Dreams" width="120" style="max-width:120px;height:auto;">
-<p style="margin:12px 0 0;font-size:26px;color:#3C3834;">שובר מתנה</p>
-<p style="margin:4px 0 14px;font-size:14px;color:#8A847C;">מתנה קטנה, חלומות גדולים</p>
-<p style="margin:0;font-size:17px;">${escapeHtml(toRecipientLabel(voucher.recipient_names))}</p>
-<p style="margin:10px 0 0;font-size:14px;color:#5E5852;">${nl2br(String(voucher.personal_message || '').trim() || 'כי לכל ילד מגיע מקום משלו לחלום, לדמיין ולגדול בו.')}</p>
-<p style="margin:14px 0 0;font-size:15px;">${receivedPackagesLine(voucher.recipient_names, voucher.packages_count)}</p>
-${voucher.giver_name ? `<p style="margin:6px 0 0;font-size:14px;color:#5E5852;">מאת: ${escapeHtml(voucher.giver_name)}</p>` : ''}
-<p style="margin:16px 0 4px;font-size:13px;color:#8A847C;">קוד השובר</p>
-<p dir="ltr" style="margin:0;font-size:22px;letter-spacing:2px;color:#3C3834;">${escapeHtml(voucher.code)}</p>
-<img src="${voucherQrUrl(voucher.code)}" alt="QR למימוש השובר" width="132" height="132" style="margin-top:14px;">
-<p style="margin:8px 0 0;font-size:12px;color:#8A847C;">petite-dreams.com</p>
+// ── Brand emails (the new design language) ──────────────────────────────────────────────────────────
+// Narrow, centered, table-based HTML that holds up in Gmail and Outlook on phone and desktop:
+// warm stone background, the original logo, small spaced English titles, regular-weight Hebrew headings,
+// the star-between-lines divider, rectangular brown buttons.
+
+const STONE = '#F1EEE9'
+const INK = '#3C3834'
+const BODY = '#544D47'
+const MUTED = '#7E7469'
+const BROWN = '#7F5E40'
+const FONT = "Assistant,'Segoe UI',Arial,Helvetica,sans-serif"
+
+const asset = (path) => `${siteUrl()}${path}`
+
+/** Absolute https address for a package image ("/assets/…" or a storage URL). */
+export function absoluteImage(src) {
+  const value = String(src || '').trim()
+  if (/^https:\/\//.test(value)) return value
+  if (value.startsWith('/')) return `${siteUrl()}${value}`
+  return asset('/assets/hero-room.jpg')
+}
+
+/** Contact details and social links as the admin set them for the site footer. */
+export async function siteContacts() {
+  const contacts = { email: 'studio@petite-dreams.com', instagram: '', facebook: '' }
+  try {
+    const { getAdmin } = await import('./supabaseAdmin.js')
+    const { data } = await getAdmin().from('app_packages').select('data').eq('id', 'catalog:site-texts').maybeSingle()
+    const texts = data?.data?.texts || {}
+    let footer = {}
+    try {
+      footer = texts['footer.config'] ? JSON.parse(texts['footer.config']) : {}
+    } catch {
+      footer = {}
+    }
+    const url = (v) => (/^https?:\/\/\S+$/.test(String(v || '').trim()) ? String(v).trim() : '')
+    contacts.email = String(footer.email || '').trim() || contacts.email
+    contacts.instagram = url(footer.instagram ?? texts['social.instagram'])
+    contacts.facebook = url(footer.facebook ?? texts['social.facebook'])
+  } catch {
+    // defaults
+  }
+  return contacts
+}
+
+export function brandDivider() {
+  return `<table role="presentation" align="center" cellpadding="0" cellspacing="0" style="margin:18px auto;"><tr>
+<td style="width:64px;border-top:1px solid #2F2B28;font-size:0;line-height:0;">&nbsp;</td>
+<td style="padding:0 10px;color:#8B6A3E;font-size:16px;line-height:1;">&#10022;</td>
+<td style="width:64px;border-top:1px solid #2F2B28;font-size:0;line-height:0;">&nbsp;</td>
+</tr></table>`
+}
+
+/** "YOUR DESIGN JOURNEY": thin uppercase letters, spaced, with a clear gap between the words. */
+export function spacedTitle(text, color = MUTED) {
+  return `<p dir="ltr" style="margin:0;font-family:${FONT};font-size:13px;font-weight:300;letter-spacing:5px;word-spacing:10px;color:${color};text-align:center;text-transform:uppercase;">${escapeHtml(text)}</p>`
+}
+
+export function brandButton(href, label) {
+  return `<table role="presentation" align="center" cellpadding="0" cellspacing="0" style="margin:26px auto 0;"><tr>
+<td bgcolor="${BROWN}" style="background:${BROWN};">
+<a href="${escapeHtml(href)}" style="display:inline-block;padding:15px 44px;font-family:${FONT};font-size:17px;color:#FFFFFF;text-decoration:none;">${escapeHtml(label)}</a>
 </td></tr></table>`
 }
 
-export function voucherRecipientEmail(voucher, template) {
-  const blessing = voucher.personal_message || template.defaultBlessing
-  const fromLine = voucher.giver_name ? `מחכה לכם מתנה מיוחדת מ${escapeHtml(voucher.giver_name)}!` : 'מחכה לכם מתנה מיוחדת!'
-  const inner = `
-<p style="font-size:20px;margin:0 0 12px;">${escapeHtml(template.intro)}</p>
-<p style="margin:0 0 12px;">${escapeHtml(voucher.recipient_names)} היקרים,</p>
-<p style="margin:0 0 12px;">${fromLine}</p>
-<p style="margin:0 0 12px;"><strong>${receivedPackagesLine(voucher.recipient_names, voucher.packages_count)} מבית Petite Dreams.</strong></p>
-<p style="margin:0 0 18px;">${nl2br(template.body)}</p>
-${voucherCardHtml(voucher)}
-${button(voucherRedeemUrl(voucher.code), 'למימוש המתנה שלכם')}
-<p style="margin:0;">קוד השובר: <span dir="ltr">${escapeHtml(voucher.code)}</span></p>
-<p style="margin:18px 0 0;">${nl2br(blessing)}${voucher.giver_name ? `,<br>${escapeHtml(voucher.giver_name)} ♡` : ''}</p>
-<p style="margin:18px 0 0;color:#8A847C;">${escapeHtml(template.signature)}</p>`
+export function mailtoLink(email, subject) {
+  return `mailto:${email}?subject=${encodeURIComponent(subject)}`
+}
+
+/** The page frame: stone background edge to edge, a 560px column, the logo linking to the home page. */
+export function brandLayout(inner, { preheader = '' } = {}) {
+  return `<!doctype html>
+<html lang="he" dir="rtl">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>Petite Dreams</title></head>
+<body style="margin:0;padding:0;background:${STONE};">
+<span style="display:none;max-height:0;overflow:hidden;opacity:0;">${escapeHtml(preheader)}</span>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="${STONE}" style="background:${STONE};">
+<tr><td align="center" style="padding:28px 16px 32px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;direction:rtl;font-family:${FONT};color:${BODY};">
+<tr><td align="center" style="padding-bottom:22px;">
+<a href="${siteUrl()}/" style="text-decoration:none;"><img src="${asset('/assets/logo-full.png')}" alt="Petite Dreams" width="190" style="display:block;width:190px;max-width:70%;height:auto;border:0;"></a>
+</td></tr>
+${inner}
+</table>
+</td></tr></table>
+</body></html>`
+}
+
+const row = (html, style = '') => `<tr><td style="text-align:center;${style}">${html}</td></tr>`
+
+const hr = () => row('<div style="height:1px;background:#CFC6BA;line-height:1px;font-size:0;">&nbsp;</div>', 'padding:26px 0 0;')
+
+function socialIcons(contacts) {
+  const links = [
+    contacts.instagram && `<a href="${escapeHtml(contacts.instagram)}" style="text-decoration:none;margin:0 8px;"><img src="${asset('/assets/email/instagram.png')}" alt="Instagram" width="22" height="22" style="border:0;"></a>`,
+    contacts.facebook && `<a href="${escapeHtml(contacts.facebook)}" style="text-decoration:none;margin:0 8px;"><img src="${asset('/assets/email/facebook.png')}" alt="Facebook" width="22" height="22" style="border:0;"></a>`,
+  ].filter(Boolean)
+  return links.length ? row(links.join(''), 'padding:14px 0 0;') : ''
+}
+
+function namesList(children) {
+  const names = (children || []).map((c) => String(c?.name || '').trim()).filter(Boolean)
+  if (names.length <= 1) return names[0] || ''
+  return `${names.slice(0, -1).join(', ')} ו${names[names.length - 1]}`
+}
+
+/** "ספארי — גוונים חמים" → "ספארי | גוונים חמים". */
+function themeLine(item) {
+  const name = String(item.package_snapshot?.name || item.package_name || item.theme || '').trim()
+  return name.replace(/\s+—\s+|,\s+/, ' | ')
+}
+
+function packageCard(item, orderNumber) {
+  const snapshot = item.package_snapshot || {}
+  const image = absoluteImage(snapshot.heroImage || (snapshot.galleryImages || []).find(Boolean))
+  const names = namesList(item.children)
+  return `<tr><td style="padding:0 0 18px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#FFFFFF" style="background:#FFFFFF;">
+<tr><td style="padding:14px 14px 0;"><img src="${escapeHtml(image)}" alt="${escapeHtml(`הדמיית החדר${names ? ` של ${names}` : ''}`)}" width="492" style="display:block;width:100%;height:auto;border:0;"></td></tr>
+<tr><td style="padding:18px 20px 22px;text-align:center;">
+<p style="margin:0;font-size:13px;color:${MUTED};">חבילת העיצוב שלכם</p>
+<p style="margin:6px 0 0;font-size:22px;color:${INK};">${escapeHtml(names ? `החדר של ${names}` : 'החדר שלכם')}</p>
+<p style="margin:6px 0 0;font-size:15px;color:${BODY};">${escapeHtml(themeLine(item))}</p>
+<div style="height:1px;background:#E6DFD6;margin:14px 0;font-size:0;line-height:1px;">&nbsp;</div>
+<p style="margin:0;font-size:13px;color:${MUTED};">הזמנה מס׳ ${escapeHtml(orderNumber)}</p>
+</td></tr></table>
+</td></tr>`
+}
+
+function infoStrip() {
+  const cell = (icon, text) =>
+    `<td width="33%" style="text-align:center;padding:16px 6px;vertical-align:top;"><img src="${asset(`/assets/email/${icon}.png`)}" alt="" width="26" height="26" style="border:0;"><p style="margin:6px 0 0;font-size:12.5px;line-height:1.5;color:${BODY};">${text}</p></td>`
+  return `<tr><td style="padding:24px 0 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#E6E0D8" style="background:#E6E0D8;"><tr>
+${cell('visual', 'הדמיות<br>העיצוב')}${cell('list', 'רשימת קניות<br>עם קישורים')}${cell('guide', 'מדריכי<br>יישום')}
+</tr></table></td></tr>`
+}
+
+/** After a design-package purchase (sent once per order, after payment). */
+export function orderConfirmationEmail({ order, items, contacts = { email: 'studio@petite-dreams.com', instagram: '', facebook: '' } }) {
+  const many = items.length > 1
+  const support = mailtoLink(contacts.email, `פנייה לתמיכה טכנית | הזמנה מס׳ ${order.order_number}`)
+  const inner = [
+    row(spacedTitle('YOUR DESIGN JOURNEY'), 'padding:6px 0 0;'),
+    row(`<h1 style="margin:14px 0 0;font-size:30px;font-weight:400;color:${INK};">הקסם מתחיל עכשיו.</h1>`),
+    row(brandDivider()),
+    row(`<p style="margin:0;font-size:16px;line-height:1.7;">תודה שבחרתם ב־Petite Dreams.</p>
+<p style="margin:10px 0 0;font-size:16px;line-height:1.7;">${
+      many
+        ? 'חבילות העיצוב שלכם מוכנות ומחכות לכם באזור האישי. עכשיו אפשר להפוך את ההשראה לחדרים אמיתיים, שהם כולם שלכם.'
+        : 'חבילת העיצוב שלכם מוכנה ומחכה לכם באזור האישי. עכשיו אפשר להפוך את ההשראה לחדר אמיתי, שהוא כולו שלכם.'
+    }</p>`, 'padding:0 0 24px;'),
+    ...items.map((item) => packageCard(item, order.order_number)),
+    row(brandButton(`${siteUrl()}/account`, 'כניסה לאזור האישי ←'), 'padding:0;'),
+    row(`<p style="margin:0;font-size:13px;color:${MUTED};">${many ? 'חבילות העיצוב שלכם זמינות' : 'חבילת העיצוב שלכם זמינה'} עבורכם ללא הגבלת זמן.</p>`, 'padding:12px 0 0;'),
+    infoStrip(),
+    row(`<p style="margin:0;font-size:16px;line-height:1.7;">מאחלים לכם רגעים קטנים של יצירה והשראה,</p><p style="margin:4px 0 0;font-size:16px;color:#8B6A3E;">צוות Petite Dreams</p>`, 'padding:28px 0 0;'),
+    hr(),
+    row(`<p style="margin:0;font-size:13px;color:${MUTED};">נתקלתם בבעיה טכנית? נשמח לסייע.</p>
+<p style="margin:6px 0 0;"><a href="${escapeHtml(support)}" style="font-size:13px;color:${INK};text-decoration:underline;">יצירת קשר</a>
+&nbsp;<a href="${escapeHtml(support)}" style="text-decoration:none;"><img src="${asset('/assets/email/mail.png')}" alt="מייל" width="16" height="16" style="border:0;vertical-align:middle;"></a></p>`, 'padding:16px 0 0;'),
+    socialIcons(contacts),
+    row(`<p dir="ltr" style="margin:0;font-size:12px;letter-spacing:1px;color:${MUTED};">© Petite Dreams</p>`, 'padding:12px 0 0;'),
+  ].join('\n')
+  const lines = items.map((item) => `• ${namesList(item.children) ? `החדר של ${namesList(item.children)} — ` : ''}${themeLine(item)}`).join('\n')
   return {
-    subject: template.subject,
-    html: layout(inner, { preheader: template.intro }),
-    text: `${template.intro}\n\n${voucher.recipient_names} היקרים,\n${receivedPackagesLine(voucher.recipient_names, voucher.packages_count)} מבית Petite Dreams.\n\nלמימוש: ${voucherRedeemUrl(voucher.code)}\nקוד השובר: ${voucher.code}\n\n${blessing}\n${voucher.giver_name || ''}`,
+    subject: 'הקסם מתחיל עכשיו! חבילת העיצוב שלכם מוכנה.',
+    html: brandLayout(inner, { preheader: 'תודה שבחרתם ב־Petite Dreams. החבילה מחכה לכם באזור האישי.' }),
+    text: `הקסם מתחיל עכשיו.\nתודה שבחרתם ב־Petite Dreams.\n\n${lines}\nהזמנה מס׳ ${order.order_number}\n\nכניסה לאזור האישי: ${siteUrl()}/account\n\nצוות Petite Dreams\nיצירת קשר: ${contacts.email}`,
+    replyTo: contacts.email,
   }
 }
 
-export function voucherBuyerEmail(voucher, { orderNumber, total }) {
+/** The voucher card as it appears in emails — the same vertical card the buyer saw in the preview. */
+export function voucherCardHtml(voucher) {
+  const message = String(voucher.personal_message || '').trim() || 'כי לכל ילד מגיע מקום משלו לחלום, לדמיין ולגדול בו.'
+  const count = Number(voucher.packages_count) || 1
+  return `<table role="presentation" align="center" width="100%" cellpadding="0" cellspacing="0" bgcolor="#FBF7F1" style="max-width:340px;margin:0 auto;background:#FBF7F1;box-shadow:0 8px 24px rgba(60,56,52,.12);">
+<tr><td style="padding:10px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #B9A895;">
+<tr><td style="padding:22px 0 0;text-align:center;"><img src="${asset('/assets/logo-full.png')}" alt="Petite Dreams" width="150" style="width:150px;height:auto;border:0;"></td></tr>
+<tr><td style="padding:12px 0 0;"><img src="${asset('/assets/gift/ribbon.png')}" alt="" width="318" style="display:block;width:100%;height:auto;border:0;"></td></tr>
+<tr><td style="padding:16px 20px 22px;text-align:center;font-family:${FONT};color:${INK};">
+<p style="margin:0;font-size:26px;">שובר מתנה</p>
+<p style="margin:4px 0 0;font-size:13px;color:${MUTED};">מתנה קטנה, חלומות גדולים.</p>
+<p style="margin:12px 0 0;color:#8B6A3E;font-size:12px;">&#10022;</p>
+<p style="margin:10px 0 0;font-size:18px;">${escapeHtml(toRecipientLabel(voucher.recipient_names))},</p>
+<p style="margin:10px 0 0;font-size:14px;line-height:1.75;color:${BODY};">${nl2br(message)}</p>
+${String(voucher.giver_name || '').trim() ? `<p style="margin:10px 0 0;font-size:15px;">${nl2br(String(voucher.giver_name).trim())}</p>` : ''}
+<p style="margin:18px 0 0;font-size:13px;color:${BODY};">${count === 1 ? 'חבילת עיצוב אחת לחדר ילדים' : `${count} חבילות עיצוב לחדרי ילדים`}</p>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#EFE7DC" style="margin-top:14px;background:#EFE7DC;"><tr><td style="padding:10px;text-align:center;">
+<p style="margin:0;font-size:12px;color:${MUTED};">קוד מימוש</p>
+<p dir="ltr" style="margin:2px 0 0;font-size:20px;letter-spacing:3px;color:${INK};">${escapeHtml(voucher.code)}</p>
+</td></tr></table>
+<img src="${voucherQrUrl(voucher.code)}" alt="קוד QR למימוש השובר" width="120" height="120" style="margin-top:14px;border:0;background:#FFFFFF;padding:5px;">
+<p dir="ltr" style="margin:8px 0 0;font-size:11.5px;letter-spacing:1px;color:${MUTED};">petite-dreams.com</p>
+</td></tr></table>
+</td></tr></table>`
+}
+
+/** To the person receiving the gift: a festive invitation to open it. No message, code, price or payment details. */
+export function voucherRecipientEmail(voucher, _template, contacts = { email: 'studio@petite-dreams.com' }) {
+  const giver = String(voucher.giver_name || '').trim()
+  const url = voucherRedeemUrl(voucher.code)
+  const inner = [
+    row(spacedTitle('A GIFT FOR YOU', '#6E6A55'), 'padding:4px 0 0;'),
+    row(`<h1 style="margin:14px 0 0;font-size:32px;line-height:1.3;font-weight:400;color:${INK};">מתנה קטנה,<br>חלומות גדולים.</h1>`),
+    row(brandDivider()),
+    row(`<p style="margin:0;font-size:19px;font-weight:700;color:${INK};">איזו הפתעה מרגשת!</p>
+<p style="margin:8px 0 0;font-size:18px;line-height:1.6;color:${INK};">קיבלתם מתנה מיוחדת${giver ? ` מאת<br>${escapeHtml(giver)}` : ''}</p>`, 'padding:0 0 22px;'),
+    row(`<a href="${escapeHtml(url)}" style="text-decoration:none;"><img src="${asset('/assets/email/gift-voucher.jpg')}" alt="שובר מתנה של Petite Dreams" width="520" style="display:block;width:100%;height:auto;border:0;"></a>`),
+    row(brandButton(url, 'לפתיחת המתנה'), 'padding:4px 0 0;'),
+    row(`<p style="margin:0;font-size:15px;color:${INK};">יש שאלות? נשמח לסייע.</p>
+<p style="margin:4px 0 0;"><a href="${escapeHtml(mailtoLink(contacts.email, 'שאלה לגבי שובר מתנה'))}" style="font-size:15px;color:${INK};text-decoration:underline;">יצירת קשר</a></p>`, 'padding:26px 0 0;'),
+    hr(),
+    row(`<p dir="ltr" style="margin:0;font-size:13px;letter-spacing:3px;color:${INK};">© Petite Dreams</p>`, 'padding:14px 0 0;'),
+  ].join('\n')
+  return {
+    subject: 'מתנה מיוחדת מחכה לכם | Petite Dreams',
+    html: brandLayout(inner, { preheader: giver ? `קיבלתם מתנה מיוחדת מאת ${giver}` : 'קיבלתם מתנה מיוחדת' }),
+    text: `מתנה קטנה, חלומות גדולים.\nאיזו הפתעה מרגשת! קיבלתם מתנה מיוחדת${giver ? ` מאת ${giver}` : ''}.\n\nלפתיחת המתנה: ${url}\n\nיש שאלות? ${contacts.email}\n© Petite Dreams`,
+    replyTo: contacts.email,
+  }
+}
+
+/** To the buyer: purchase confirmation with the order, packages, delivery and the voucher itself. */
+export function voucherBuyerEmail(voucher, { orderNumber, total }, contacts = { email: 'studio@petite-dreams.com' }) {
+  const count = Number(voucher.packages_count) || 1
   const deliveryLine =
     voucher.delivery_method === 'email'
       ? `השובר נשלח במייל אל ${escapeHtml(voucher.recipient_email)}.`
       : voucher.delivery_method === 'whatsapp'
-        ? 'אפשר לשתף את השובר בוואטסאפ מעמוד האישור או מהקישור למטה.'
-        : 'השובר מצורף כאן — אפשר להעביר אותו בעצמכם.'
-  const inner = `
-<p style="font-size:20px;margin:0 0 12px;">תודה על הרכישה!</p>
-<p style="margin:0 0 12px;">רכשת שובר מתנה עבור ${escapeHtml(voucher.recipient_names)} — ${packagesPhrase(voucher.packages_count)}.</p>
-<p style="margin:0 0 12px;">${deliveryLine}</p>
-<p style="margin:0 0 18px;">מספר הזמנה: ${escapeHtml(orderNumber)} · סכום ששולם: ₪${escapeHtml(total)}</p>
-${voucherCardHtml(voucher)}
-${button(voucherRedeemUrl(voucher.code), 'קישור למימוש השובר')}
-<p style="margin:0;color:#8A847C;">החשבונית תונפק על שמך ותישלח אלייך בנפרד.</p>`
+        ? 'אפשר לשתף את השובר בוואטסאפ מעמוד האישור או מהקישור האישי למטה.'
+        : 'השובר מצורף כאן, יחד עם הקישור האישי, כדי שתוכלו להעביר אותו בעצמכם.'
+  const detail = (label, value) => `<tr><td style="padding:4px 0;font-size:14px;color:${MUTED};width:110px;">${label}</td><td style="padding:4px 0;font-size:14px;color:${INK};">${value}</td></tr>`
+  const inner = [
+    row(spacedTitle('THANK YOU'), 'padding:4px 0 0;'),
+    row(`<h1 style="margin:14px 0 0;font-size:28px;font-weight:400;color:${INK};">השובר שלכם מוכן.</h1>`),
+    row(brandDivider()),
+    row(`<table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#FFFFFF" style="background:#FFFFFF;"><tr><td style="padding:18px 20px;text-align:right;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+${detail('מספר הזמנה', escapeHtml(orderNumber))}
+${detail('חבילות', count === 1 ? 'חבילת עיצוב אחת' : `${count} חבילות עיצוב`)}
+${detail('עבור', escapeHtml(voucher.recipient_names))}
+${detail('מסירה', deliveryLine)}
+${detail('סכום ששולם', `₪${escapeHtml(total)}`)}
+</table></td></tr></table>`, 'padding:0 0 24px;'),
+    row(voucherCardHtml(voucher)),
+    row(brandButton(voucherRedeemUrl(voucher.code), 'הקישור האישי לפתיחת המתנה'), 'padding:4px 0 0;'),
+    row(`<p style="margin:0;font-size:13px;color:${MUTED};">מסמך הרכישה יונפק על שמכם ויישלח בנפרד.</p>`, 'padding:14px 0 0;'),
+    hr(),
+    row(`<p style="margin:0;font-size:13px;color:${MUTED};">יש שאלות? נשמח לסייע.</p><p style="margin:4px 0 0;"><a href="${escapeHtml(mailtoLink(contacts.email, `שובר מתנה | הזמנה מס׳ ${orderNumber}`))}" style="font-size:13px;color:${INK};text-decoration:underline;">יצירת קשר</a></p>`, 'padding:16px 0 0;'),
+    row(`<p dir="ltr" style="margin:0;font-size:12px;letter-spacing:1px;color:${MUTED};">© Petite Dreams</p>`, 'padding:12px 0 0;'),
+  ].join('\n')
   return {
-    subject: `אישור רכישת שובר מתנה — הזמנה ${orderNumber}`,
-    html: layout(inner, { preheader: 'אישור רכישת שובר מתנה' }),
-    text: `תודה על הרכישה! שובר מתנה עבור ${voucher.recipient_names}. קוד: ${voucher.code}. קישור: ${voucherRedeemUrl(voucher.code)}`,
-  }
-}
-
-export function orderConfirmationEmail({ order, items }) {
-  const rows = items
-    .map(
-      (item) =>
-        `<li style="margin-bottom:6px;">${escapeHtml(item.package_name || item.theme)} — ${escapeHtml(
-          (item.children || []).map((c) => c.name).filter(Boolean).join(', '),
-        )}</li>`,
-    )
-    .join('')
-  const inner = `
-<p style="font-size:20px;margin:0 0 12px;">החבילות שלכם מחכות!</p>
-<p style="margin:0 0 12px;">תודה על הרכישה. הזמנה מספר ${escapeHtml(order.order_number)}.</p>
-<ul style="padding-right:18px;margin:0 0 12px;">${rows}</ul>
-${button(`${siteUrl()}/account`, 'לחדרים שלי')}`
-  return {
-    subject: `אישור הזמנה ${order.order_number} — Petite Dreams`,
-    html: layout(inner, { preheader: 'אישור הזמנה' }),
-    text: `תודה על הרכישה. הזמנה ${order.order_number}. ${siteUrl()}/account`,
+    subject: `אישור רכישת שובר מתנה | הזמנה מס׳ ${orderNumber}`,
+    html: brandLayout(inner, { preheader: 'אישור רכישת שובר מתנה' }),
+    text: `תודה על הרכישה! שובר מתנה עבור ${voucher.recipient_names} (${count === 1 ? 'חבילת עיצוב אחת' : `${count} חבילות עיצוב`}). הזמנה ${orderNumber}. קוד: ${voucher.code}. קישור: ${voucherRedeemUrl(voucher.code)}`,
+    replyTo: contacts.email,
   }
 }

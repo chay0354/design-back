@@ -7,7 +7,7 @@ import { commissionFor, quoteOrder } from '../lib/pricing.js'
 import { getRoomPrice } from '../lib/settings.js'
 import { AGE_SHARED_IDS, mergeAgeShared } from '../lib/ageShared.js'
 import { charge } from '../lib/payments.js'
-import { orderConfirmationEmail, sendEmail } from '../lib/email.js'
+import { orderConfirmationEmail, sendEmail, siteContacts } from '../lib/email.js'
 import {
   COUPON_ERRORS,
   VOUCHER_ERRORS,
@@ -339,12 +339,20 @@ router.post(
       phone: typeof req.body?.phone === 'string' ? req.body.phone.replace(/[^\d+\-\s]/g, '').trim().slice(0, 30) : '',
       marketing_opt_in: req.body?.marketingOptIn === true,
       customer_name: customerName,
+      // The exact confirmation texts the customer approved, as worded at that moment.
+      accepted_consents: (Array.isArray(req.body?.acceptedConsents) ? req.body.acceptedConsents : [])
+        .filter((text) => typeof text === 'string' && text.trim())
+        .slice(0, 4)
+        .map((text) => text.trim().slice(0, 1000)),
     }
     let orderResult = await db.from('orders').insert(orderFields).select('*').single()
     // Until the customer_name migration runs, save the order without the name rather than failing.
-    if (orderResult.error && /customer_name/.test(orderResult.error.message || '')) {
-      const { customer_name: _skipped, ...withoutName } = orderFields
-      orderResult = await db.from('orders').insert(withoutName).select('*').single()
+    // Until a newer column's migration runs, save the order without it rather than failing.
+    for (let attempt = 0; attempt < 2 && orderResult.error; attempt += 1) {
+      const column = ['accepted_consents', 'customer_name'].find((c) => c in orderFields && (orderResult.error.message || '').includes(c))
+      if (!column) break
+      delete orderFields[column]
+      orderResult = await db.from('orders').insert(orderFields).select('*').single()
     }
     const order = unwrap(orderResult)
 
@@ -446,8 +454,9 @@ router.post(
     }
 
     try {
-      const email = orderConfirmationEmail({ order, items })
-      await sendEmail({ to: user.email, ...email })
+      // Sent only here, after the payment succeeded; the order id as key means it never goes out twice.
+      const email = orderConfirmationEmail({ order, items, contacts: await siteContacts() })
+      await sendEmail({ to: user.email, ...email, idempotencyKey: `order-confirmation:${order.id}` })
     } catch (err) {
       console.error('[orders] confirmation email failed', err)
     }

@@ -19,7 +19,17 @@ import { HttpError, isEmail, optionalNumber, parseDateRange, requireString, rout
 import { normalizeCode, slugify, randomCode } from '../lib/codes.js'
 import { toCsv, sendCsv } from '../lib/csv.js'
 import { DEFAULT_SETTINGS, MAX_VOUCHER_PACKAGES, getSetting, setSetting } from '../lib/settings.js'
-import { emailConfigured, layout, siteUrl, voucherCardHtml } from '../lib/email.js'
+import {
+  emailConfigured,
+  brandLayout,
+  orderConfirmationEmail,
+  sendEmail,
+  siteContacts,
+  siteUrl,
+  voucherBuyerEmail,
+  voucherCardHtml,
+  voucherRecipientEmail,
+} from '../lib/email.js'
 import { computeStats } from '../lib/stats.js'
 import { revertVoucher } from './checkout.js'
 import { buyerView, deliverVoucher } from './vouchers.js'
@@ -572,8 +582,8 @@ router.get(
   '/vouchers/:id/download',
   route(async (req, res) => {
     const voucher = unwrap(await getAdmin().from('gift_vouchers').select('*').eq('id', req.params.id).single())
-    const html = layout(
-      `${voucherCardHtml(voucher)}<p style="text-align:center;font-size:12px;color:#8A847C;margin-top:16px;">ניתן להדפיס או לשמור כ־PDF מהדפדפן</p>`,
+    const html = brandLayout(
+      `<tr><td style="padding:8px 0 0;">${voucherCardHtml(voucher)}<p style="text-align:center;font-size:12px;color:#8A847C;margin-top:16px;">ניתן להדפיס או לשמור כ־PDF מהדפדפן</p></td></tr>`,
       { preheader: `שובר מתנה ${voucher.code}` },
     )
     res.setHeader('Content-Type', 'text/html; charset=utf-8')
@@ -1319,6 +1329,56 @@ router.get(
       rows,
     )
     sendCsv(res, `dashboard-${req.query.from || 'from'}-${req.query.to || 'to'}.csv`, csv)
+  }),
+)
+
+// ── Email previews and test sends (the designs, filled with sample data) ──────────────────────────────
+const SAMPLE_ITEM = (name, theme) => ({
+  children: [{ name }],
+  package_name: theme,
+  package_snapshot: { name: theme, heroImage: '/assets/hero-room.jpg' },
+})
+const SAMPLE_VOUCHER = {
+  id: 'sample',
+  code: 'PD-GIFT4827',
+  packages_count: 1,
+  recipient_names: 'משפחת כהן',
+  recipient_email: 'family@example.com',
+  giver_name: 'מיכל',
+  personal_message: 'מאחלת לכם המון השראה, יצירה והנאה\nבעיצוב חדר החלומות שלכם!\n\nבאהבה,',
+  delivery_method: 'email',
+}
+
+async function sampleEmail(kind) {
+  const contacts = await siteContacts()
+  if (kind === 'order-one') return orderConfirmationEmail({ order: { order_number: 1016 }, items: [SAMPLE_ITEM('ארד', 'חיות — גוונים חמים וטבעיים')], contacts })
+  if (kind === 'order-many')
+    return orderConfirmationEmail({
+      order: { order_number: 1017 },
+      items: [SAMPLE_ITEM('ארד', 'חיות — גוונים חמים וטבעיים'), SAMPLE_ITEM('נועה ומאיה', 'גן חלומי — גוונים רכים')],
+      contacts,
+    })
+  if (kind === 'gift-recipient') return voucherRecipientEmail(SAMPLE_VOUCHER, null, contacts)
+  if (kind === 'gift-buyer') return voucherBuyerEmail(SAMPLE_VOUCHER, { orderNumber: 1018, total: 540 }, contacts)
+  throw new HttpError(400, 'סוג מייל לא מוכר')
+}
+
+router.get(
+  '/emails/preview',
+  route(async (req, res) => {
+    const email = await sampleEmail(String(req.query.kind || ''))
+    res.json({ subject: email.subject, html: email.html })
+  }),
+)
+
+router.post(
+  '/emails/test',
+  route(async (req, res) => {
+    const to = String(req.body?.to || req.user?.email || '').trim()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw new HttpError(400, 'כתובת מייל לא תקינה')
+    const email = await sampleEmail(String(req.body?.kind || ''))
+    const result = await sendEmail({ to, ...email, subject: `[ניסיון] ${email.subject}` })
+    res.json({ sent: result.sent, reason: result.reason || '', to })
   }),
 )
 

@@ -5,7 +5,7 @@ import { route } from '../lib/http.js'
 import { isAllowedRedirect } from '../lib/affiliate/apply.js'
 
 const router = Router()
-const EVENTS = new Set(['start', 'step', 'complete', 'cart'])
+const EVENTS = new Set(['start', 'step', 'complete', 'cart', 'error'])
 const isId = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{8,100}$/.test(value)
 
 /** Records a landing from an influencer referral link (?ref=slug). */
@@ -76,6 +76,19 @@ router.post(
       return
     }
     const db = getAdmin()
+    if (event === 'error') {
+      // A page that crashed in the visitor's browser: the details go to the server log.
+      const clip = (value, max) => String(value ?? '').slice(0, max)
+      console.error('[client-error]', JSON.stringify({
+        sessionId,
+        stepKind: clip(stepKind, 40),
+        stepIndex,
+        message: clip(req.body?.message, 500),
+        stack: clip(req.body?.stack, 2000),
+        path: clip(req.body?.path, 300),
+        userAgent: clip(req.get('user-agent'), 300),
+      }))
+    }
     unwrap(
       await db.from('questionnaire_events').insert({
         session_id: sessionId,

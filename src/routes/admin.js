@@ -10,6 +10,7 @@ import { convertAllStoredLinks } from '../lib/affiliate/apply.js'
 import { inspectProducts, productGallery, storeProductImage } from '../lib/productInfo.js'
 import { cleanProductImage } from '../lib/productImageClean.js'
 import { classifyThemeImages } from '../lib/gemini.js'
+import { suggestStyleChange } from '../lib/aiStyle.js'
 import { versionForPackageId } from '../lib/themeProducts.js'
 import { Router } from 'express'
 import { requireAdmin } from '../lib/auth.js'
@@ -739,6 +740,14 @@ router.get(
   '/google/status',
   route(async (_req, res) => {
     res.json(await connectionStatus())
+  }),
+)
+
+/** AI design assistant: a visual change in plain words → CSS for the live site (previewed before publishing). */
+router.post(
+  '/ai-design/style',
+  route(async (req, res) => {
+    res.json(await suggestStyleChange(req.body || {}))
   }),
 )
 

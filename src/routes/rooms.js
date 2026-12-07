@@ -1,11 +1,15 @@
+import { createHash } from 'node:crypto'
 import { Router } from 'express'
 import { requireUser } from '../lib/auth.js'
 import { getAdmin, unwrap } from '../lib/supabaseAdmin.js'
 import { HttpError, requireString, route } from '../lib/http.js'
 import { isAllowedOrigin } from '../lib/origins.js'
 import {
+  collectProductImages,
   copiedPackageRoom,
   fetchPackageImage,
+  fetchProductImage,
+  generateProductPlacement,
   generateRoomVisualization,
   parseImageDataUrl,
   resolvePackageImageUrl,
@@ -109,6 +113,122 @@ router.post(
           .eq('id', record.id),
       )
       res.json({ id: record.id, imageUrl: await signedVisualizationUrl(db, path) })
+    } catch (err) {
+      await db
+        .from('room_visualizations')
+        .update({ status: 'failed', error: String(err?.message || err).slice(0, 500) })
+        .eq('id', record.id)
+      throw err
+    }
+  }),
+)
+
+let packageImagesCache = { at: 0, urls: new Set() }
+
+/** Every product image URL in the published packages (cached for 5 minutes). */
+async function publishedProductImages(db) {
+  if (Date.now() - packageImagesCache.at < 5 * 60 * 1000) return packageImagesCache.urls
+  const rows = unwrap(await db.from('app_packages').select('data'))
+  packageImagesCache = { at: Date.now(), urls: collectProductImages(rows.map((r) => r.data)) }
+  return packageImagesCache.urls
+}
+
+/**
+ * Tries one product from the shopping list on a finished visualization: the AI renders that
+ * product into the visualized room. Results are stored, so the same product comes back at once.
+ * Body: { visualizationId, productImageUrl, productName? }
+ */
+router.post(
+  '/visualize/product',
+  requireUser,
+  route(async (req, res) => {
+    const db = getAdmin()
+    const user = req.user
+    const visualizationId = requireString(req.body?.visualizationId, 'visualizationId', { max: 60 })
+    const productImageUrl = requireString(req.body?.productImageUrl, 'productImageUrl', { max: 2000 }).trim()
+    const productName = requireString(req.body?.productName, 'productName', { max: 200, optional: true })
+    if (!/^[0-9a-f-]{36}$/i.test(visualizationId)) throw new HttpError(400, 'הדמיה לא תקינה')
+
+    const [base] = unwrap(
+      await db
+        .from('room_visualizations')
+        .select('id, user_id, package_id, image_path, status')
+        .eq('id', visualizationId)
+        .eq('user_id', user.id)
+        .limit(1),
+    )
+    if (!base?.image_path || base.status !== 'done') throw new HttpError(404, 'ההדמיה לא נמצאה, צרו הדמיה חדשה')
+
+    // Only product photos that are part of a package (or of this buyer's orders) are fetched.
+    let allowed = (await publishedProductImages(db)).has(productImageUrl)
+    if (!allowed) {
+      const orders = unwrap(await db.from('order_items').select('package_snapshot').eq('user_id', user.id))
+      allowed = collectProductImages(orders.map((o) => o.package_snapshot)).has(productImageUrl)
+    }
+    if (!allowed) throw new HttpError(400, 'המוצר לא נמצא בחבילה')
+
+    const roomKey = `tryon:${base.id}:${createHash('sha1').update(productImageUrl).digest('hex').slice(0, 16)}`
+    const [existing] = unwrap(
+      await db
+        .from('room_visualizations')
+        .select('image_path')
+        .eq('user_id', user.id)
+        .eq('room_key', roomKey)
+        .eq('status', 'tryon')
+        .order('created_at', { ascending: false })
+        .limit(1),
+    )
+    if (existing?.image_path) {
+      res.json({ imageUrl: await signedVisualizationUrl(db, existing.image_path), cached: true })
+      return
+    }
+
+    if (!user.isAdmin) {
+      const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+      const { count, error } = await db
+        .from('room_visualizations')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', user.id)
+        .neq('status', 'failed')
+        .gte('created_at', since)
+      if (error) throw error
+      if ((count ?? 0) >= dailyVisualizationLimit() * 2) {
+        throw new HttpError(429, 'הגעתם למספר ההדמיות היומי. אפשר לנסות שוב מחר')
+      }
+    }
+
+    const record = unwrap(
+      await db
+        .from('room_visualizations')
+        .insert({ user_id: user.id, package_id: base.package_id, room_key: roomKey, status: 'tryon_pending' })
+        .select('id')
+        .single(),
+    )
+    try {
+      const [roomImage, productImage] = await Promise.all([
+        (async () => {
+          const { data, error } = await db.storage.from(VISUALIZATION_BUCKET).download(base.image_path)
+          if (error) throw error
+          const buffer = Buffer.from(await data.arrayBuffer())
+          const mimeType = /^image\/(jpeg|png|webp)$/.test(data.type) ? data.type : 'image/png'
+          return { mimeType, data: buffer.toString('base64') }
+        })(),
+        fetchProductImage(productImageUrl),
+      ])
+      const result = await generateProductPlacement({ roomImage, productImage, productName, timeoutMs: 90000 })
+      const extension = result.mimeType === 'image/jpeg' ? 'jpg' : result.mimeType === 'image/webp' ? 'webp' : 'png'
+      const path = `${user.id}/tryon/${record.id}.${extension}`
+      const { error: uploadError } = await db.storage
+        .from(VISUALIZATION_BUCKET)
+        .upload(path, result.buffer, { contentType: result.mimeType, upsert: true })
+      if (uploadError) throw uploadError
+      unwrap(
+        await db
+          .from('room_visualizations')
+          .update({ status: 'tryon', image_path: path, model: result.model })
+          .eq('id', record.id),
+      )
+      res.json({ imageUrl: await signedVisualizationUrl(db, path) })
     } catch (err) {
       await db
         .from('room_visualizations')

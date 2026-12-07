@@ -99,6 +99,87 @@ export async function generateRoomVisualization({ packageImage, roomImage, retry
   return { model, mimeType: image.mimeType || 'image/png', buffer: Buffer.from(image.data, 'base64') }
 }
 
+const MAX_PRODUCT_IMAGE_BYTES = 8 * 1024 * 1024
+
+/** Collects every product image URL in a package / snapshot object (item.image and item.images[]). */
+export function collectProductImages(value, into = new Set()) {
+  if (Array.isArray(value)) {
+    for (const v of value) collectProductImages(v, into)
+  } else if (value && typeof value === 'object') {
+    for (const [key, v] of Object.entries(value)) {
+      if (key === 'image' && typeof v === 'string' && /^https?:\/\//.test(v)) into.add(v.trim())
+      else if (key === 'images' && Array.isArray(v)) {
+        for (const u of v) if (typeof u === 'string' && /^https?:\/\//.test(u)) into.add(u.trim())
+      } else if (v && typeof v === 'object') collectProductImages(v, into)
+    }
+  }
+  return into
+}
+
+/** Product photos live on the shops' own sites; only URLs listed in the package data reach here. */
+export async function fetchProductImage(url) {
+  let parsed
+  try {
+    parsed = new URL(url)
+  } catch {
+    throw new HttpError(400, 'כתובת תמונת המוצר לא תקינה')
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new HttpError(400, 'כתובת תמונת המוצר לא תקינה')
+  const res = await fetch(parsed, {
+    signal: AbortSignal.timeout(15000),
+    headers: {
+      'user-agent':
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36',
+      accept: 'image/jpeg,image/png,image/webp,image/*;q=0.8',
+    },
+  })
+  if (!res.ok) throw new HttpError(502, `לא הצלחנו לטעון את תמונת המוצר (${res.status})`)
+  const mimeType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase()
+  if (!/^image\/(jpeg|png|webp)$/.test(mimeType)) throw new HttpError(502, 'תמונת המוצר בפורמט לא נתמך')
+  const buffer = Buffer.from(await res.arrayBuffer())
+  if (buffer.length > MAX_PRODUCT_IMAGE_BYTES) throw new HttpError(502, 'תמונת המוצר גדולה מדי')
+  return { mimeType, data: buffer.toString('base64') }
+}
+
+const PRODUCT_PLACEMENT_PROMPT =
+  'תמונה 1 היא הדמיה של חדר ילדים. תמונה 2 היא מוצר אחד מרשימת הקניות של חבילת העיצוב.\n' +
+  'ערוך את תמונה 1 כך שהמוצר מתמונה 2 יופיע בחדר במקום הטבעי שלו (שטיח על הרצפה, וילון על החלון, מנורה מהתקרה, מדף או תמונה על הקיר, רהיט ליד הקיר וכו׳). ' +
+  'אם כבר יש בחדר פריט מאותו סוג – החלף אותו במוצר הזה. שמור על המוצר נאמן למקור: אותה צורה, צבע, דוגמה וחומר, בגודל ריאלי ביחס לחדר. ' +
+  'כל שאר החדר נשאר בדיוק כמו שהוא: אותם קירות, חלון, רצפה, תאורה, רהיטים וזווית צילום. אל תוסיף טקסט, מסגרות או רקע לבן.\n' +
+  'Edit image 1 (a kids room). Place the product from image 2 where it naturally belongs, replacing an existing item of the same kind if there is one. ' +
+  'Keep the product faithful (shape, color, pattern, material) and realistically scaled. Keep everything else in the room exactly as it is, same camera angle. Return one photorealistic image.'
+
+/** Renders one product from the shopping list into an existing room visualization. */
+export async function generateProductPlacement({ roomImage, productImage, productName = '', timeoutMs = 80000 }) {
+  if (!process.env.GEMINI_API_KEY) throw new HttpError(503, 'שירות ההדמיה עדיין לא הוגדר')
+  const { json, model } = await generateWithFallback(
+    'image',
+    {
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: PRODUCT_PLACEMENT_PROMPT },
+            { text: 'תמונה 1 – החדר (הבסיס לעריכה).' },
+            { inlineData: roomImage },
+            { text: `תמונה 2 – המוצר${productName ? `: ${String(productName).slice(0, 120)}` : ''}.` },
+            { inlineData: productImage },
+          ],
+        },
+      ],
+      generationConfig: { responseModalities: ['TEXT', 'IMAGE'] },
+    },
+    { timeoutMs, timeoutMessage: 'ההדמיה לקחה יותר מדי זמן, נסו שוב', errorMessage: 'לא הצלחנו להלביש את המוצר, נסו שוב' },
+  )
+  const parts = json.candidates?.[0]?.content?.parts || []
+  const image = parts.find((part) => part.inlineData?.data)?.inlineData
+  if (!image) {
+    console.error('Gemini returned no product image', json.candidates?.[0]?.finishReason, json.promptFeedback)
+    throw new HttpError(502, 'לא הצלחנו להלביש את המוצר הזה, נסו מוצר אחר')
+  }
+  return { model, mimeType: image.mimeType || 'image/png', buffer: Buffer.from(image.data, 'base64') }
+}
+
 /** True when the output keeps the package rendering's layout instead of the client's room. */
 export async function copiedPackageRoom({ output, packageImage, roomImage }) {
   const outputBuffer = output.buffer

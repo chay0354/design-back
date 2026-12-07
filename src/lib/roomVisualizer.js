@@ -1,3 +1,4 @@
+import sharp from 'sharp'
 import { HttpError } from './http.js'
 import { layoutSimilarity } from './imageSimilarity.js'
 import { ROOM_DRESSING_PROMPT } from './roomDressingPrompt.js'
@@ -107,9 +108,9 @@ export function collectProductImages(value, into = new Set()) {
     for (const v of value) collectProductImages(v, into)
   } else if (value && typeof value === 'object') {
     for (const [key, v] of Object.entries(value)) {
-      if (key === 'image' && typeof v === 'string' && /^https?:\/\//.test(v)) into.add(v.trim())
+      if (key === 'image' && typeof v === 'string' && /^https?:\/\//.test(v.trim())) into.add(v.trim())
       else if (key === 'images' && Array.isArray(v)) {
-        for (const u of v) if (typeof u === 'string' && /^https?:\/\//.test(u)) into.add(u.trim())
+        for (const u of v) if (typeof u === 'string' && /^https?:\/\//.test(u.trim())) into.add(u.trim())
       } else if (v && typeof v === 'object') collectProductImages(v, into)
     }
   }
@@ -125,20 +126,49 @@ export async function fetchProductImage(url) {
     throw new HttpError(400, 'כתובת תמונת המוצר לא תקינה')
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new HttpError(400, 'כתובת תמונת המוצר לא תקינה')
-  const res = await fetch(parsed, {
-    signal: AbortSignal.timeout(15000),
-    headers: {
-      'user-agent':
-        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36',
-      accept: 'image/jpeg,image/png,image/webp,image/*;q=0.8',
-    },
-  })
-  if (!res.ok) throw new HttpError(502, `לא הצלחנו לטעון את תמונת המוצר (${res.status})`)
-  const mimeType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase()
-  if (!/^image\/(jpeg|png|webp)$/.test(mimeType)) throw new HttpError(502, 'תמונת המוצר בפורמט לא נתמך')
-  const buffer = Buffer.from(await res.arrayBuffer())
-  if (buffer.length > MAX_PRODUCT_IMAGE_BYTES) throw new HttpError(502, 'תמונת המוצר גדולה מדי')
-  return { mimeType, data: buffer.toString('base64') }
+  // Some shops refuse requests that don't look like a browser on their own site; try a few header sets.
+  const browser = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36'
+  const attempts = [
+    { 'user-agent': browser, accept: 'image/jpeg,image/png,image/webp;q=0.9,*/*;q=0.5', referer: `${parsed.origin}/` },
+    { 'user-agent': browser, accept: 'image/*,*/*;q=0.8' },
+    {},
+  ]
+  let buffer = null
+  let lastStatus = 0
+  for (const headers of attempts) {
+    try {
+      const res = await fetch(parsed, { signal: AbortSignal.timeout(12000), headers, redirect: 'follow' })
+      lastStatus = res.status
+      if (!res.ok) continue
+      const body = Buffer.from(await res.arrayBuffer())
+      if (body.length > MAX_PRODUCT_IMAGE_BYTES) throw new HttpError(502, 'תמונת המוצר גדולה מדי')
+      if (body.length > 0) {
+        buffer = body
+        break
+      }
+    } catch (err) {
+      if (err instanceof HttpError) throw err
+      console.warn('product image fetch failed', parsed.host, err?.message)
+    }
+  }
+  if (!buffer) throw new HttpError(502, `לא הצלחנו לטעון את תמונת המוצר מהאתר של החנות${lastStatus ? ` (${lastStatus})` : ''}`)
+  return normalizeImage(buffer, 'תמונת המוצר')
+}
+
+/** Any image the shop serves (AVIF, GIF, WebP, PNG with transparency…) becomes a modest JPEG on white. */
+export async function normalizeImage(buffer, label = 'התמונה', maxSide = 1280) {
+  try {
+    const out = await sharp(buffer, { animated: false, failOn: 'none' })
+      .rotate()
+      .resize(maxSide, maxSide, { fit: 'inside', withoutEnlargement: true })
+      .flatten({ background: '#ffffff' })
+      .jpeg({ quality: 88 })
+      .toBuffer()
+    return { mimeType: 'image/jpeg', data: out.toString('base64') }
+  } catch (err) {
+    console.warn('image decode failed', err?.message)
+    throw new HttpError(502, `${label} בפורמט שלא הצלחנו לקרוא`)
+  }
 }
 
 const PRODUCT_PLACEMENT_PROMPT =

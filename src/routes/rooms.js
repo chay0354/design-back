@@ -11,6 +11,7 @@ import {
   fetchProductImage,
   generateProductPlacement,
   generateRoomVisualization,
+  normalizeImage,
   parseImageDataUrl,
   resolvePackageImageUrl,
 } from '../lib/roomVisualizer.js'
@@ -209,13 +210,20 @@ router.post(
         (async () => {
           const { data, error } = await db.storage.from(VISUALIZATION_BUCKET).download(base.image_path)
           if (error) throw error
-          const buffer = Buffer.from(await data.arrayBuffer())
-          const mimeType = /^image\/(jpeg|png|webp)$/.test(data.type) ? data.type : 'image/png'
-          return { mimeType, data: buffer.toString('base64') }
+          return normalizeImage(Buffer.from(await data.arrayBuffer()), 'ההדמיה', 1600)
         })(),
         fetchProductImage(productImageUrl),
       ])
-      const result = await generateProductPlacement({ roomImage, productImage, productName, timeoutMs: 90000 })
+      const started = Date.now()
+      let result
+      try {
+        result = await generateProductPlacement({ roomImage, productImage, productName, timeoutMs: 75000 })
+      } catch (err) {
+        // One more try when the model answered without an image and there is still time.
+        if (!(err instanceof HttpError) || err.status !== 502 || Date.now() - started > 45000) throw err
+        console.warn('product placement retry', err.message)
+        result = await generateProductPlacement({ roomImage, productImage, productName, timeoutMs: 100000 - (Date.now() - started) })
+      }
       const extension = result.mimeType === 'image/jpeg' ? 'jpg' : result.mimeType === 'image/webp' ? 'webp' : 'png'
       const path = `${user.id}/tryon/${record.id}.${extension}`
       const { error: uploadError } = await db.storage

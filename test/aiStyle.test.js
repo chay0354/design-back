@@ -54,3 +54,30 @@ test('site agent: only listed texts change, images only to attached or existing 
     delete process.env.OPENAI_API_KEY
   }
 })
+
+test('site agent, whole site: sees every page and may change a text on any of them', async () => {
+  process.env.OPENAI_API_KEY = 'sk-test'
+  const realFetch = globalThis.fetch
+  let prompt = ''
+  globalThis.fetch = async (_url, init) => {
+    prompt = JSON.parse(init.body).messages.find((m) => m.role === 'user').content[0].text
+    const answer = { css: '', texts: { 'faq.title': 'שאלות ותשובות', 'nowhere.key': 'x' }, images: {}, summary: 'שיניתי את כותרת השאלות', scope: 'page' }
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }))
+  }
+  try {
+    const { suggestStyleChange } = await import(`../src/lib/aiStyle.js?site=${Date.now()}`)
+    const out = await suggestStyleChange({
+      request: 'תשני את הכותרת בעמוד השאלות לשאלות ותשובות',
+      pages: [
+        { path: '/', label: 'עמוד הבית', texts: [{ key: 'home.title', text: 'בית' }], images: [], outline: 'h1 "בית"' },
+        { path: '/faq', label: 'שאלות נפוצות', texts: [{ key: 'faq.title', text: 'שאלות נפוצות' }], images: [], outline: 'h1 "שאלות נפוצות"' },
+      ],
+    })
+    assert.deepEqual(out.texts, { 'faq.title': 'שאלות ותשובות' })
+    assert.match(prompt, /### PAGE \/faq/)
+    assert.match(prompt, /applied at once/)
+  } finally {
+    globalThis.fetch = realFetch
+    delete process.env.OPENAI_API_KEY
+  }
+})

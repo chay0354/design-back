@@ -42,6 +42,33 @@ export function sanitizeCss(css) {
 const clip = (value, max) => String(value ?? '').slice(0, max)
 
 const TEXT_MAX = 4000
+
+const pageBlock = ({ path, viewport, focus, outline, textList, imageList }) => `Current page: ${clip(path, 200)} — her screen: ${clip(viewport, 40)}.
+${focus ? `She pointed at this element (most important):\n${clip(focus, 4000)}\n` : ''}
+Outline of the page as she sees it (tag, data attributes, classes, short text; data-site-text / data-site-image mark editable texts and images):
+${clip(outline, 24000)}
+
+TEXTS on this page (key: current text):
+${textList.map((t) => `- ${t.key}: ${JSON.stringify(t.text)}`).join('\n') || '(none)'}
+
+IMAGES on this page (key: current url — alt):
+${imageList.map((t) => `- ${t.key}: ${t.src} — ${t.alt}`).join('\n') || '(none)'}
+`
+
+const siteBlock = (sitePages) => `She writes from the admin panel, not from a page: the change can be anywhere on the site. All the site's pages:
+${sitePages
+  .map(
+    (pg) => `
+### PAGE ${pg.path} (${pg.label})
+TEXTS (key: current text):
+${pg.texts.map((t) => `- ${t.key}: ${JSON.stringify(t.text)}`).join('\n') || '(none)'}
+IMAGES (key: current url — alt):
+${pg.images.map((t) => `- ${t.key}: ${t.src} — ${t.alt}`).join('\n') || '(none)'}
+OUTLINE (desktop):
+${pg.outline || '(none)'}`,
+  )
+  .join('\n')}
+`
 const MAX_ATTACHMENTS = 4
 
 /** A site text the page shows (key + current text), as the browser collected it. */
@@ -73,13 +100,22 @@ function cleanAttachments(list) {
  * The site agent: one request in plain Hebrew → design (CSS), text and image changes for the live site,
  * all previewed in her browser and published together only when she approves.
  */
-export async function suggestStyleChange({ request, path, viewport, outline, focus, history, draftCss, publishedCss, texts, images, draftTexts, footer, attachments }) {
+export async function suggestStyleChange({ request, path, viewport, outline, focus, history, draftCss, publishedCss, texts, images, draftTexts, footer, attachments, pages }) {
   if (!geminiConfigured()) throw new HttpError(503, 'מפתח ה-AI לא מוגדר בשרת')
   const ask = clip(request, 1500).trim()
   const files = cleanAttachments(attachments)
   if (!ask && !files.length) throw new HttpError(400, 'כתבו מה לשנות')
-  const textList = cleanTextList(texts)
-  const imageList = cleanImageList(images)
+  // Whole-site mode: every page's texts, images and outline, from the admin tab's one text box.
+  const sitePages = (Array.isArray(pages) ? pages : []).slice(0, 15).map((pg) => ({
+    path: clip(pg?.path, 120),
+    label: clip(pg?.label, 60),
+    outline: clip(pg?.outline, 9000),
+    texts: cleanTextList(pg?.texts),
+    images: cleanImageList(pg?.images),
+  }))
+  const wholeSite = sitePages.length > 0
+  const textList = wholeSite ? sitePages.flatMap((pg) => pg.texts) : cleanTextList(texts)
+  const imageList = wholeSite ? sitePages.flatMap((pg) => pg.images) : cleanImageList(images)
   const pending = draftTexts && typeof draftTexts === 'object' ? draftTexts : {}
   const turns = (Array.isArray(history) ? history : [])
     .slice(-8)
@@ -92,17 +128,7 @@ You are the site agent of "Petite Dreams". The admin (the designer who owns the 
 2. TEXTS — any text in the TEXTS list below, by its key. Keep the site's warm, simple Hebrew voice. Use "\\n" for a line break. Only keys from the list.
 3. IMAGES — any image in the IMAGES list below, by its key. The new value must be the url of a picture she attached (ATTACHED PICTURES) or a url already shown on the site. Never invent a url.
 ${files.length ? 'She attached pictures (you can see them). They may be a picture to put on the site, or a reference for the look she wants (colors, layout, style) — decide from her words; if it is unclear which, ask.' : ''}
-Current page: ${clip(path, 200)} — her screen: ${clip(viewport, 40)}.
-${focus ? `She pointed at this element (most important):\n${clip(focus, 4000)}\n` : ''}
-Outline of the page as she sees it (tag, data attributes, classes, short text; data-site-text / data-site-image mark editable texts and images):
-${clip(outline, 24000)}
-
-TEXTS on this page (key: current text):
-${textList.map((t) => `- ${t.key}: ${JSON.stringify(t.text)}`).join('\n') || '(none)'}
-
-IMAGES on this page (key: current url — alt):
-${imageList.map((t) => `- ${t.key}: ${t.src} — ${t.alt}`).join('\n') || '(none)'}
-
+${wholeSite ? siteBlock(sitePages) : pageBlock({ path, viewport, focus, outline, textList, imageList })}
 FOOTER (every page; key "footer.config", value is this JSON — to change it return the whole JSON as a string):
 ${clip(footer, 3000) || '(default)'}
 
@@ -110,12 +136,16 @@ ${files.length ? `ATTACHED PICTURES:\n${files.map((f) => `- picture ${f.n}${f.na
 CSS already live on the site (published earlier; you may override it):
 ${clip(publishedCss, 6000) || '(none)'}
 
-${draftCss || Object.keys(pending).length ? `Your previous suggestion in this conversation, which she is looking at now (refine it rather than starting over; return the FULL updated css and ALL text/image changes you still want):\ncss:\n${clip(draftCss, 6000) || '(none)'}\ntexts/images: ${clip(JSON.stringify(pending), 6000)}\n` : ''}
+${!wholeSite && (draftCss || Object.keys(pending).length) ? `Your previous suggestion in this conversation, which she is looking at now (refine it rather than starting over; return the FULL updated css and ALL text/image changes you still want):\ncss:\n${clip(draftCss, 6000) || '(none)'}\ntexts/images: ${clip(JSON.stringify(pending), 6000)}\n` : ''}
 ${turns ? `Conversation so far:\n${turns}\n` : ''}
 Her request now: ${ask || '(only pictures attached)'}
 
-Rules: CSS only for design (no JavaScript, no HTML, no @import, no external URLs in CSS). If what she wants is on another page, tell her to open that page. If the request is unclear, change nothing and ask one short question in Hebrew.
-Answer JSON: {"css":"full css or \\"\\"","texts":{"<key>":"new text"},"images":{"<key>":"url"},"summary":"one or two short Hebrew sentences describing what you changed, in her words","scope":"page" or "site"}`
+Rules: CSS only for design (no JavaScript, no HTML, no @import, no external URLs in CSS). ${
+    wholeSite
+      ? 'Your changes are applied at once, without a preview. Find the right page and element yourself from the pages above. For a change on one page prefix every CSS selector with html[data-route="<that page path>"]. Return in css ONLY the new CSS for this request (earlier changes stay live). If a text she names appears on several pages, change it where it fits her words (or everywhere if she says so).'
+      : 'If what she wants is on another page, tell her to open that page.'
+  } If the request is unclear, change nothing and ask one short question in Hebrew.
+Answer JSON: {"css":"${wholeSite ? 'new css' : 'full css'} or \\"\\"","texts":{"<key>":"new text"},"images":{"<key>":"url"},"summary":"one or two short Hebrew sentences describing what you changed, in her words","scope":"page" or "site"}`
 
   const parts = [{ text: prompt }]
   for (const f of files) parts.push({ text: `Picture ${f.n}:` }, { inlineData: { mimeType: f.mimeType, data: f.data } })

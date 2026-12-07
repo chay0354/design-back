@@ -32,3 +32,34 @@ test('gemini: a model that is not found is skipped and the next one is used', as
     delete process.env.GEMINI_API_KEY
   }
 })
+
+test('gemini: retired text models ("no longer available") fall through to a newer model the key has', async () => {
+  process.env.GEMINI_API_KEY = 'test-key-2'
+  delete process.env.GEMINI_TEXT_MODEL
+  const realFetch = globalThis.fetch
+  const tried = []
+  globalThis.fetch = async (url) => {
+    const u = String(url)
+    if (u.includes('/models?')) {
+      return new Response(JSON.stringify({ models: [
+        'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-9.1-flash', 'gemini-9.1-pro', 'gemini-9.1-flash-image', 'gemini-9.1-flash-tts', 'text-embedding-004',
+      ].map((id) => ({ name: `models/${id}`, supportedGenerationMethods: ['generateContent'] })) }))
+    }
+    const model = u.match(/models\/([^:]+):/)?.[1]
+    tried.push(model)
+    if (model.startsWith('gemini-2.5')) {
+      return new Response(JSON.stringify({ error: { message: `This model models/${model} is no longer available to new users.` } }), { status: 404 })
+    }
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }))
+  }
+  try {
+    const mod = await import(`../src/lib/geminiModels.js?retired=${Date.now()}`)
+    const { model } = await mod.generateWithFallback('text', { contents: [] })
+    assert.equal(model, 'gemini-9.1-flash')
+    assert.deepEqual(tried, ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-9.1-flash'])
+    assert.equal((await mod.modelCandidates('reasoning')).at(-2), 'gemini-9.1-pro')
+  } finally {
+    globalThis.fetch = realFetch
+    delete process.env.GEMINI_API_KEY
+  }
+})

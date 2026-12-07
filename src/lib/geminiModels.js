@@ -9,9 +9,22 @@ import { HttpError } from './http.js'
 const API = 'https://generativelanguage.googleapis.com/v1beta'
 
 export const IMAGE_MODELS = ['gemini-3-pro-image-preview', 'gemini-2.5-flash-image', 'gemini-2.5-flash-image-preview', 'gemini-2.0-flash-preview-image-generation']
-export const TEXT_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']
+export const TEXT_MODELS = ['gemini-flash-latest', 'gemini-3-flash-preview', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']
 /** For answers that need careful reasoning over a lot of data (the packages agent); falls back to the text models. */
-export const REASONING_MODELS = ['gemini-3-pro-preview', 'gemini-2.5-pro', ...TEXT_MODELS]
+export const REASONING_MODELS = ['gemini-pro-latest', 'gemini-3-pro-preview', 'gemini-2.5-pro', ...TEXT_MODELS]
+
+/** Plain text-generation Gemini models (no image / speech / embedding / live variants). */
+const isTextModel = (id) =>
+  /^gemini-/.test(id) && !/image|tts|embedding|audio|live|native|robotics|computer-use|thinking-exp|exp-\d|learnlm|aqa/.test(id)
+/** Newest first: by version number, then pro before flash for reasoning, flash before pro for text. */
+function rankTextModels(ids, kind) {
+  const version = (id) => parseFloat((id.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || '0')
+  const tier = (id) => {
+    const pro = /pro/.test(id) ? 0 : 1
+    return kind === 'reasoning' ? pro : 1 - pro
+  }
+  return [...ids].sort((a, b) => version(b) - version(a) || tier(a) - tier(b) || a.localeCompare(b))
+}
 
 const working = { image: null, text: null }
 let available = null // Set of model ids, from the models list (null = unknown)
@@ -57,14 +70,18 @@ export async function modelCandidates(kind) {
   if (list && list.size) {
     const present = ordered.filter((m) => list.has(m))
     // Any other image-capable model the key has, as a last resort.
-    const extra = kind === 'image' ? [...list].filter((m) => /image/.test(m) && !present.includes(m)).sort().reverse() : []
+    // Any other model of the right kind the key has, as a last resort (Google retires names for new keys).
+    const extra =
+      kind === 'image'
+        ? [...list].filter((m) => /image/.test(m) && !present.includes(m)).sort().reverse()
+        : rankTextModels([...list].filter((m) => isTextModel(m) && !present.includes(m)), kind)
     ordered = present.length || extra.length ? [...present, ...extra] : ordered
   }
   return ordered
 }
 
 const isMissingModel = (status, message) =>
-  status === 404 || (status === 400 && /not found|not supported|is not available|unknown model|does not support/i.test(String(message || '')))
+  status === 404 || (status === 400 && /not found|not supported|is not available|no longer available|deprecated|unknown model|does not support/i.test(String(message || '')))
 
 /**
  * generateContent with model fallback. Returns { json, model }.

@@ -1,4 +1,5 @@
 import { HttpError } from './http.js'
+import { openaiConfigured, openaiGenerate } from './openai.js'
 
 /**
  * Picks Gemini models that really exist for this key, so a renamed or retired model
@@ -88,6 +89,16 @@ const isMissingModel = (status, message) =>
  * Throws HttpError with a clear Hebrew message on other failures.
  */
 export async function generateWithFallback(kind, body, { timeoutMs = 90000, timeoutMessage = 'ה-AI לא ענה בזמן, נסו שוב', errorMessage = 'שירות ה-AI החזיר שגיאה' } = {}) {
+  // Text answers go to OpenAI when its key is set (Google search grounding stays on Gemini).
+  if (kind !== 'image' && openaiConfigured() && !body.tools) {
+    try {
+      return await openaiGenerate(kind, body, { timeoutMs, timeoutMessage, errorMessage })
+    } catch (err) {
+      // With a Gemini key too, a failed OpenAI call falls back to Gemini (not after a timeout: no time left).
+      if (!apiKey() || err?.status === 504) throw err
+      console.error('OpenAI failed, falling back to Gemini:', err.message)
+    }
+  }
   if (!apiKey()) throw new HttpError(503, 'שירות ה-AI (Gemini) לא מוגדר בשרת')
   const candidates = await modelCandidates(kind)
   let lastError = ''

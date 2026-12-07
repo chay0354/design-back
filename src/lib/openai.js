@@ -1,0 +1,95 @@
+import { HttpError } from './http.js'
+
+/**
+ * OpenAI for the text AI features (packages agent, product names, image sorting, style answers…).
+ * Callers keep building Gemini-style requests; this turns one into a Chat Completions call and
+ * returns the answer in Gemini's shape, so every caller works unchanged. The key lives only in the
+ * server's environment (OPENAI_API_KEY). Image generation stays on Gemini.
+ */
+const API = 'https://api.openai.com/v1/chat/completions'
+
+export const OPENAI_TEXT_MODELS = ['gpt-5-mini', 'gpt-4.1-mini', 'gpt-4o-mini']
+export const OPENAI_REASONING_MODELS = ['gpt-5', 'gpt-4.1', 'gpt-4o', ...OPENAI_TEXT_MODELS]
+
+export const openaiConfigured = () => Boolean(process.env.OPENAI_API_KEY)
+
+const working = { text: null, reasoning: null }
+
+export function openaiCandidates(kind) {
+  const env = kind === 'reasoning' ? process.env.OPENAI_REASONING_MODEL : process.env.OPENAI_TEXT_MODEL
+  const known = kind === 'reasoning' ? OPENAI_REASONING_MODELS : OPENAI_TEXT_MODELS
+  return [...new Set([working[kind], env, ...known].filter(Boolean))]
+}
+
+/** Gemini parts → OpenAI message content (text and inline images). */
+function toContent(parts = []) {
+  const content = []
+  for (const part of parts) {
+    if (typeof part?.text === 'string') content.push({ type: 'text', text: part.text })
+    else if (part?.inlineData?.data) {
+      content.push({ type: 'image_url', image_url: { url: `data:${part.inlineData.mimeType || 'image/jpeg'};base64,${part.inlineData.data}` } })
+    }
+  }
+  return content
+}
+
+/** A Gemini generateContent body → Chat Completions messages and options for one model. */
+export function toOpenAIRequest(body, model) {
+  const messages = []
+  const system = (body.systemInstruction?.parts || []).map((p) => p.text || '').join('\n').trim()
+  const wantsJson = body.generationConfig?.responseMimeType === 'application/json'
+  if (system || wantsJson) messages.push({ role: 'system', content: [system, wantsJson ? 'Answer with valid JSON only.' : ''].filter(Boolean).join('\n\n') })
+  for (const turn of body.contents || []) {
+    const content = toContent(turn.parts)
+    if (!content.length) continue
+    const role = turn.role === 'model' ? 'assistant' : 'user'
+    // Assistant turns are text only.
+    messages.push({ role, content: role === 'assistant' ? content.map((c) => c.text || '').join('\n') : content })
+  }
+  const request = { model, messages }
+  if (wantsJson) request.response_format = { type: 'json_object' }
+  const reasoningModel = /^(gpt-5|o\d)/.test(model)
+  if (reasoningModel) request.reasoning_effort = 'low'
+  else if (typeof body.generationConfig?.temperature === 'number') request.temperature = body.generationConfig.temperature
+  return request
+}
+
+const isMissingModel = (status, error) =>
+  status === 404 || error?.code === 'model_not_found' || /model .*(does not exist|not found)|do not have access to the model/i.test(String(error?.message || ''))
+
+/** Same contract as generateWithFallback: returns { json (Gemini-shaped), model }. */
+export async function openaiGenerate(kind, body, { timeoutMs = 90000, timeoutMessage = 'ה-AI לא ענה בזמן, נסו שוב', errorMessage = 'שירות ה-AI החזיר שגיאה' } = {}) {
+  if (!openaiConfigured()) throw new HttpError(503, 'מפתח OpenAI לא מוגדר בשרת')
+  const textKind = kind === 'reasoning' ? 'reasoning' : 'text'
+  let lastError = ''
+  for (const model of openaiCandidates(textKind)) {
+    const res = await fetch(API, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.OPENAI_API_KEY}` },
+      signal: AbortSignal.timeout(timeoutMs),
+      body: JSON.stringify(toOpenAIRequest(body, model)),
+    }).catch((err) => {
+      if (err?.name === 'TimeoutError') throw new HttpError(504, timeoutMessage)
+      throw err
+    })
+    const json = await res.json().catch(() => ({}))
+    if (res.ok) {
+      working[textKind] = model
+      const text = json.choices?.[0]?.message?.content || ''
+      return { json: { candidates: [{ content: { role: 'model', parts: [{ text }] } }] }, model }
+    }
+    const error = json?.error
+    console.error(`OpenAI ${textKind} request failed`, model, res.status, error?.message)
+    if (isMissingModel(res.status, error)) {
+      if (working[textKind] === model) working[textKind] = null
+      lastError = error?.message || ''
+      continue
+    }
+    if (res.status === 401) throw new HttpError(503, 'מפתח ה-OpenAI לא תקין')
+    if (res.status === 429) {
+      throw new HttpError(503, /quota|billing/i.test(String(error?.message)) ? 'נגמרה המכסה בחשבון ה-OpenAI (בדקו חיוב)' : 'שירות ה-AI עמוס כרגע — נסו שוב בעוד דקה')
+    }
+    throw new HttpError(502, errorMessage)
+  }
+  throw new HttpError(502, `לא נמצא מודל OpenAI זמין למפתח הזה${lastError ? ` (${String(lastError).slice(0, 120)})` : ''}`)
+}

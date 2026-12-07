@@ -8,7 +8,8 @@ import { generateWithFallback } from './geminiModels.js'
 
 export const DEFAULT_TEXT_MODEL = 'gemini-2.5-flash'
 
-export const geminiConfigured = () => Boolean(process.env.GEMINI_API_KEY)
+/** A text AI is available (OpenAI or Gemini). */
+export const geminiConfigured = () => Boolean(process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY)
 
 /** Sends text and images, and returns the parsed JSON answer. */
 export async function geminiJson(parts, { timeoutMs = 45000 } = {}) {

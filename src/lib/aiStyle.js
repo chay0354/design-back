@@ -73,6 +73,7 @@ What you can change:
 3. IMAGES (listed per page under IMAGES) — in "images" by key; the new value must be the url of a picture she attached or one already on the site. Never invent a url.
 4. DESIGN of the public pages (not the admin panel) — CSS in "css". For one page prefix every selector with html[data-route="<page path>"]. Return only the new CSS for this request.
 5. FOOTER (every page) — key "footer.config" in "texts", value is the whole JSON below as a string.
+6. ANYTHING ELSE (the site's code): remove or add an icon, a button, a section or a field; change the admin panel's design or layout; move things; change how something works. Then set "needsCode": true and leave the other fields empty — a developer agent will change the site's code. Use it only when 1–5 cannot do what she asked (a text, picture, color or size change is never code).
 ${files.length ? 'She attached pictures (you can see them): a picture to put on the site, or a reference for the look she wants — decide from her words.' : ''}
 
 All pages:
@@ -99,7 +100,7 @@ ${clip(publishedCss, 4000) || '(none)'}
 ${turns ? `Conversation so far:\n${turns}\n` : ''}
 Her request now: ${ask || '(only pictures attached)'}
 
-Answer JSON only: {"texts":{"<key>":"new text"},"replacements":[{"find":"...","replace":"...","page":"/path or *"}],"images":{"<key>":"url"},"css":"new css or \\"\\"","summary":"one or two short Hebrew sentences: what you changed and where, in plain words (no keys or code)","scope":"page" or "site"}`
+Answer JSON only: {"needsCode":false,"texts":{"<key>":"new text"},"replacements":[{"find":"...","replace":"...","page":"/path or *"}],"images":{"<key>":"url"},"css":"new css or \\"\\"","summary":"one or two short Hebrew sentences: what you changed and where, in plain words (no keys or code)","scope":"page" or "site"}`
 }
 
 const siteBlock = (sitePages) => `She writes from the admin panel, not from a page: the change can be anywhere on the site. All the site's pages:
@@ -227,6 +228,9 @@ Answer JSON: {"css":"${wholeSite ? 'new css' : 'full css'} or \\"\\"","texts":{"
   const outImages = {}
   for (const [key, value] of Object.entries(answer?.images && typeof answer.images === 'object' ? answer.images : {})) {
     if (imageKeys.has(key) && allowedUrls.has(String(value).trim())) outImages[key] = String(value).trim()
+  }
+  if (wholeSite && answer?.needsCode === true) {
+    return { needsCode: true, css: '', texts: {}, images: {}, replacements: [], summary: clip(answer?.summary, 600), scope: 'site' }
   }
   return {
     css: sanitizeCss(answer?.css),

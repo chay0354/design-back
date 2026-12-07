@@ -1,5 +1,4 @@
 import { HttpError } from './http.js'
-import { geminiConfigured, geminiJson } from './gemini.js'
 
 /**
  * The code agent: when a change cannot be made with texts, images or styling (remove an icon, change
@@ -19,8 +18,6 @@ export const codeAgentConfigured = () => Boolean(process.env.GITHUB_TOKEN)
 
 /** Only the site's own source files may be read and changed. */
 export const EDITABLE = /^src\/.+\.(tsx?|css)$/
-const MAX_FILES = 6
-const MAX_EDITS = 30
 
 const clip = (value, max) => String(value ?? '').slice(0, max)
 
@@ -144,86 +141,204 @@ export function applyEdits(files, edits) {
   return { changed, problems }
 }
 
-const RULES = `The site: "Petite Dreams", a Hebrew (RTL) kids'-room design service. React 19 + TypeScript (strict) + Vite + Tailwind CSS v4 + react-router + lucide-react icons. Admin panel: src/pages/AdminPage.tsx (tabs) and src/components/admin/*. Public pages: src/pages/*. Shared parts: src/components/*.
-Editable texts that the admin changed are stored in the database and shown by <EditableText k="..."> — the text inside it in the code is only the default.
-The project must still compile with "tsc" (strict): remove imports you stop using, keep types right. Do not touch tests, configuration, payments, authentication or data-saving logic unless she asked exactly for that.`
+const RULES = `The site: "Petite Dreams", a Hebrew (RTL) kids'-room design service. React 19 + TypeScript (strict) + Vite + Tailwind CSS v4 (utility classes, also arbitrary ones like [mask-image:...]) + react-router + lucide-react icons. Admin panel: src/pages/AdminPage.tsx (tabs) and src/components/admin/*. Public pages: src/pages/* (home HomePage, about, faq, tips, gift voucher GiftVoucherPage, questionnaire…). Shared parts: src/components/*. Global CSS: src/index.css.
+Texts inside <EditableText k="..."> are defaults; the admin may have changed them in the database, so the words she sees on screen may differ from the code — search for distinctive words, the k="..." key, the page component, or nearby class names.
+The project must compile with strict "tsc": remove imports you stop using, keep types right. Do not touch tests, configuration, payments, authentication or data-saving logic unless she asked exactly for that.`
 
-/** Step 1: which files to read. */
-export async function planCodeChange({ request, history, screen, route }) {
-  if (!geminiConfigured()) throw new HttpError(503, 'מפתח ה-AI לא מוגדר בשרת')
-  const ask = clip(request, 2000).trim()
-  if (!ask) throw new HttpError(400, 'כתבו מה לשנות')
-  const { files } = await loadSource()
-  const screenTexts = (Array.isArray(screen) ? screen : []).slice(0, 120).map((t) => clip(t, 200))
-  const hits = searchSource(files, phrasesOf(ask, ...(Array.isArray(history) ? history.map((h) => h?.text) : [])).concat(screenTexts.filter((t) => ask.includes(t) || t.length > 12).slice(0, 40)))
-  const prompt = `${RULES}
+const SYSTEM = `${RULES}
 
-The site owner (a designer, not a developer) asked for a change that needs the site's code to change. Choose the files to read (at most ${MAX_FILES}) to make exactly this change.
-${route ? `She is on: ${clip(route, 120)}` : ''}
-Texts on the screen she is looking at:
-${screenTexts.slice(0, 80).map((t) => `- ${t}`).join('\n') || '(unknown)'}
+You are the site's developer, working like a careful senior engineer in a code editor. The site owner (a designer, not a developer) writes in Hebrew what she wants changed. Make exactly that change in the code, completely, keeping the site's style.
+Work with the tools: search to find where things are, read the files (read before you edit), edit with exact search-and-replace, then call finish. Look at how the element is really built (classes, masks, gradients, overlays, pseudo-elements, wrappers) and change the real source of what she sees — never stack overrides on top. If something appears in several places she means, change all of them.
+Be efficient: a few searches and reads, then edit. When you are done call finish with a short plain Hebrew summary of what changed (no code, no file names). If it truly cannot be done, call finish without edits and explain why in plain Hebrew.`
 
-Files that contain words from her request or her screen (path — matching lines):
-${hits.map((h) => `- ${h.path}\n    ${h.lines.join('\n    ')}`).join('\n') || '(none)'}
+const TOOLS = [
+  {
+    name: 'search',
+    description: 'Search all source files (src/**/*.ts, .tsx, .css) for a regular expression (JavaScript syntax, case-insensitive). Returns matching lines with file and line number.',
+    parameters: { type: 'object', properties: { pattern: { type: 'string' } }, required: ['pattern'] },
+  },
+  {
+    name: 'list_files',
+    description: 'List source files whose path contains the given text (empty for all).',
+    parameters: { type: 'object', properties: { contains: { type: 'string' } }, required: ['contains'] },
+  },
+  {
+    name: 'read_file',
+    description: 'Read a source file (with line numbers). Optional line range.',
+    parameters: { type: 'object', properties: { path: { type: 'string' }, from: { type: 'integer' }, to: { type: 'integer' } }, required: ['path'] },
+  },
+  {
+    name: 'edit_file',
+    description: 'Replace an exact piece of a file. "find" must be copied exactly from the file (without the line numbers) and appear exactly once.',
+    parameters: { type: 'object', properties: { path: { type: 'string' }, find: { type: 'string' }, replace: { type: 'string' } }, required: ['path', 'find', 'replace'] },
+  },
+  {
+    name: 'create_file',
+    description: 'Create a new source file under src/.',
+    parameters: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] },
+  },
+  {
+    name: 'finish',
+    description: 'Finish: the edits made so far are saved and published.',
+    parameters: { type: 'object', properties: { summary: { type: 'string' }, commitMessage: { type: 'string' } }, required: ['summary'] },
+  },
+].map((fn) => ({ type: 'function', function: fn }))
 
-All source files:
-${[...files.keys()].map((p) => `${p} (${files.get(p).length} chars)`).join('\n')}
+const OPENAI = 'https://api.openai.com/v1/chat/completions'
+const CODE_MODELS = () => [...new Set([process.env.CODE_AGENT_MODEL, 'gpt-5', 'gpt-4.1', 'gpt-4o'].filter(Boolean))]
+let codeModel = null
 
-${Array.isArray(history) && history.length ? `Conversation so far:\n${history.slice(-6).map((t) => `${t.role === 'assistant' ? 'Agent' : 'Admin'}: ${clip(t.text, 400)}`).join('\n')}\n` : ''}
-Her request: ${ask}
-
-Answer JSON: {"files":["src/..."]}`
-  const answer = await geminiJson([{ text: prompt }], { timeoutMs: 60000, kind: 'reasoning' })
-  const chosen = (Array.isArray(answer?.files) ? answer.files : []).map(String).filter((p) => files.has(p))
-  const picked = [...new Set([...chosen, ...hits.slice(0, 2).map((h) => h.path)])].slice(0, MAX_FILES)
-  if (!picked.length) throw new HttpError(422, 'לא מצאתי איפה בקוד נמצא מה שביקשת, נסו לתאר אחרת')
-  return { files: picked }
+async function chat(messages, deadline) {
+  if (!process.env.OPENAI_API_KEY) throw new HttpError(503, 'מפתח OpenAI לא מוגדר בשרת')
+  let last = ''
+  for (const model of [...new Set([codeModel, ...CODE_MODELS()].filter(Boolean))]) {
+    const body = { model, messages, tools: TOOLS, tool_choice: 'required' }
+    if (/^(gpt-5|o\d)/.test(model)) body.reasoning_effort = 'low'
+    const res = await fetch(OPENAI, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.OPENAI_API_KEY}` },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(Math.max(15000, deadline - Date.now())),
+    }).catch((err) => {
+      if (err?.name === 'TimeoutError') return null
+      throw err
+    })
+    if (!res) return null // out of time for this round; the client continues
+    const json = await res.json().catch(() => ({}))
+    if (res.ok) {
+      codeModel = model
+      return json.choices?.[0]?.message
+    }
+    last = json?.error?.message || String(res.status)
+    console.error('code agent model failed', model, res.status, last)
+    if (res.status === 404 || json?.error?.code === 'model_not_found') continue
+    if (res.status === 401) throw new HttpError(503, 'מפתח ה-OpenAI לא תקין')
+    if (res.status === 429) throw new HttpError(503, 'שירות ה-AI עמוס או שנגמרה המכסה, נסו שוב בעוד דקה')
+    throw new HttpError(502, 'שירות ה-AI החזיר שגיאה')
+  }
+  throw new HttpError(502, `לא נמצא מודל זמין (${clip(last, 100)})`)
 }
 
-/** Step 2: the edits, checked and committed. */
-export async function makeCodeChange({ request, history, files: wantedFiles, screen, route, attachments }) {
-  if (!geminiConfigured()) throw new HttpError(503, 'מפתח ה-AI לא מוגדר בשרת')
-  const ask = clip(request, 2000).trim()
-  const source = await loadSource()
-  const paths = (Array.isArray(wantedFiles) ? wantedFiles : []).map(String).filter((p) => source.files.has(p)).slice(0, MAX_FILES)
-  if (!paths.length) throw new HttpError(400, 'לא נבחרו קבצים')
-  const pictures = (Array.isArray(attachments) ? attachments : []).slice(0, 4).filter((a) => /^https:\/\/\S+$/.test(String(a?.url || '')))
+const numbered = (text, from = 1, to = Infinity) => {
+  const lines = text.split('\n')
+  const a = Math.max(1, from)
+  const b = Math.min(lines.length, to, a + 499)
+  return `${lines.slice(a - 1, b).map((l, i) => `${a + i}\t${l}`).join('\n')}${b < lines.length ? `\n… (${lines.length} lines; read more with from=${b + 1})` : ''}`
+}
 
-  const basePrompt = `${RULES}
-
-You are the site's developer. The site owner (a designer, not a developer) asked for a change; make it in the code below, exactly and only what she asked, keeping the site's style (colors, fonts, spacing) consistent.
-${route ? `She is on: ${clip(route, 120)}` : ''}
-${Array.isArray(screen) && screen.length ? `Texts on her screen: ${screen.slice(0, 60).map((t) => clip(t, 120)).join(' | ')}` : ''}
-${pictures.length ? `Pictures she attached (already uploaded; use the url if the picture should appear on the site):\n${pictures.map((p, i) => `- picture ${i + 1}: ${p.url}`).join('\n')}` : ''}
-
-Write the change as exact search-and-replace edits. Each "find" must be copied character-for-character from the file (including indentation) and appear exactly once in it; keep each "find" short but unique (a few lines). To create a new file use {"path":"src/...","create":true,"replace":"whole file"}.
-
-${paths.map((p) => `=== FILE ${p} ===\n${source.files.get(p)}`).join('\n\n')}
-
-${Array.isArray(history) && history.length ? `Conversation so far:\n${history.slice(-6).map((t) => `${t.role === 'assistant' ? 'Agent' : 'Admin'}: ${clip(t.text, 400)}`).join('\n')}\n` : ''}
-Her request: ${ask}
-
-If it truly cannot be done in these files, return no edits and say why in the summary.
-Answer JSON: {"edits":[{"path":"src/...","find":"...","replace":"..."}],"summary":"one or two short Hebrew sentences: what you changed, in plain words (no code)","commitMessage":"short English description"}`
-
-  let answer = await geminiJson([{ text: basePrompt }], { timeoutMs: 100000, kind: 'reasoning' })
-  let edits = (Array.isArray(answer?.edits) ? answer.edits : []).slice(0, MAX_EDITS)
-  if (!edits.length) return { committed: false, summary: clip(answer?.summary, 600) || 'לא מצאתי דרך לעשות את זה בקוד, נסו לנסח אחרת' }
-  let { changed, problems } = applyEdits(source.files, edits)
-  if (problems.length) {
-    // One more try with the exact problems.
-    answer = await geminiJson(
-      [{ text: `${basePrompt}\n\nYour previous edits could not be applied:\n${problems.join('\n')}\nPrevious edits: ${clip(JSON.stringify(edits), 8000)}\nReturn the full corrected list of edits.` }],
-      { timeoutMs: 100000, kind: 'reasoning' },
-    )
-    edits = (Array.isArray(answer?.edits) ? answer.edits : []).slice(0, MAX_EDITS)
-    ;({ changed, problems } = applyEdits(source.files, edits))
-    if (problems.length || !changed.size) throw new HttpError(422, 'לא הצלחתי לערוך את הקוד בצורה בטוחה, נסו לנסח את הבקשה אחרת')
+/** Runs one tool call against the source plus the edits made so far. Returns [result text, activity line]. */
+export function runTool(name, args, files, changed, originals = {}) {
+  const view = (path) => (changed[path] !== undefined ? changed[path] : files.get(path))
+  const all = () => [...new Set([...files.keys(), ...Object.keys(changed)])].filter((p) => view(p) !== null && view(p) !== undefined)
+  if (name === 'search') {
+    let re
+    try {
+      re = new RegExp(String(args.pattern || ''), 'i')
+    } catch {
+      re = new RegExp(String(args.pattern || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')
+    }
+    const out = []
+    for (const path of all()) {
+      view(path)
+        .split('\n')
+        .forEach((line, i) => {
+          if (out.length < 60 && re.test(line)) out.push(`${path}:${i + 1}: ${clip(line.trim(), 200)}`)
+        })
+    }
+    return [out.join('\n') || 'no matches', `מחפש בקוד: ${clip(args.pattern, 60)}`]
   }
+  if (name === 'list_files') {
+    const list = all().filter((p) => p.includes(String(args.contains || '')))
+    return [list.join('\n') || 'no files', 'עובר על רשימת הקבצים']
+  }
+  if (name === 'read_file') {
+    const text = view(String(args.path))
+    if (typeof text !== 'string') return [`${args.path} does not exist`, '']
+    return [numbered(text, Number(args.from) || 1, Number(args.to) || Infinity), `קורא את ${String(args.path).split('/').pop()}`]
+  }
+  if (name === 'edit_file' || name === 'create_file') {
+    const edit = name === 'create_file' ? { path: args.path, create: true, replace: args.content } : args
+    const current = new Map(all().map((p) => [p, view(p)]))
+    const { changed: next, problems } = applyEdits(current, [edit])
+    if (problems.length) return [`not applied: ${problems[0]}`, '']
+    for (const [path, content] of next) {
+      if (!(path in originals)) originals[path] = files.has(path) ? files.get(path) : null
+      changed[path] = content
+    }
+    return ['applied', `עורך את ${String(args.path).split('/').pop()}`]
+  }
+  return [`unknown tool ${name}`, '']
+}
 
-  const message = `Site agent: ${clip(answer?.commitMessage, 120) || 'change requested by the admin'}\n\nRequested in the admin's site agent: ${clip(ask, 400)}`
-  const sha = await commitFiles(source.sha, [...changed].map(([path, content]) => ({ path, content })), message)
-  return { committed: true, sha, files: [...changed.keys()], summary: clip(answer?.summary, 600) || 'שיניתי את הקוד' }
+/**
+ * One round of the code agent (fits within the server's time limit). The conversation state goes back
+ * to the browser and returns with the next round, until the agent finishes and the change is committed.
+ */
+export async function codeAgentStep({ request, history, screen, route, attachments, state }) {
+  const deadline = Date.now() + 95000
+  const source = await loadSource()
+  let { messages, changed = {}, originals = {} } = state && Array.isArray(state.messages) ? state : {}
+  if (!messages) {
+    const ask = clip(request, 2000).trim()
+    if (!ask) throw new HttpError(400, 'כתבו מה לשנות')
+    const pictures = (Array.isArray(attachments) ? attachments : []).filter((a) => /^https:\/\/\S+$/.test(String(a?.url || ''))).slice(0, 4)
+    messages = [
+      { role: 'system', content: SYSTEM },
+      {
+        role: 'user',
+        content: [
+          route ? `She is on: ${clip(route, 120)}` : '',
+          Array.isArray(screen) && screen.length ? `Texts on her screen: ${screen.slice(0, 60).map((t) => clip(t, 120)).join(' | ')}` : '',
+          pictures.length ? `Pictures she attached (uploaded; use the url if a picture should appear on the site):\n${pictures.map((p, i) => `- picture ${i + 1}: ${p.url}`).join('\n')}` : '',
+          Array.isArray(history) && history.length ? `Conversation so far:\n${history.slice(-6).map((t) => `${t.role === 'assistant' ? 'Agent' : 'Admin'}: ${clip(t.text, 400)}`).join('\n')}` : '',
+          `Her request: ${ask}`,
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+      },
+    ]
+  }
+  const activity = []
+  for (let round = 0; round < 12 && Date.now() < deadline - 10000; round++) {
+    if (messages.length > 80) throw new HttpError(422, 'השינוי מסובך מדי לסוכן, נסו לחלק אותו לבקשות קטנות')
+    const reply = await chat(messages, deadline)
+    if (!reply) break
+    const calls = reply.tool_calls || []
+    messages.push({ role: 'assistant', content: reply.content || null, tool_calls: calls.length ? calls : undefined })
+    if (!calls.length) {
+      messages.push({ role: 'user', content: 'Use the tools; call finish when done.' })
+      continue
+    }
+    for (const call of calls) {
+      let args = {}
+      try {
+        args = JSON.parse(call.function?.arguments || '{}')
+      } catch {
+        // bad arguments: reported back
+      }
+      if (call.function?.name === 'finish') {
+        const paths = Object.keys(changed)
+        if (!paths.length) return { done: true, committed: false, summary: clip(args.summary, 600) || 'לא שיניתי כלום', activity }
+        const message = `Site agent: ${clip(args.commitMessage, 120) || 'change requested by the admin'}\n\nRequested in the admin's site agent: ${clip(request, 400)}`
+        const sha = await commitOnHead(changed, originals, message)
+        return { done: true, committed: true, sha, files: paths, summary: clip(args.summary, 600) || 'שיניתי את הקוד', activity }
+      }
+      const [result, line] = runTool(call.function?.name, args, source.files, changed, originals)
+      if (line) activity.push(line)
+      messages.push({ role: 'tool', tool_call_id: call.id, content: clip(result, 40000) })
+    }
+  }
+  return { done: false, state: { messages, changed, originals }, activity }
+}
+
+/** Commits the agent's files on the current head, unless one of them changed since the agent read it. */
+async function commitOnHead(changed, originals, message) {
+  const source = await loadSource()
+  for (const path of Object.keys(changed)) {
+    if (!EDITABLE.test(path)) throw new HttpError(400, 'קובץ שאסור לשנות')
+    if ((source.files.get(path) ?? null) !== (originals[path] ?? null)) throw new HttpError(409, 'הקוד השתנה בזמן שהסוכן עבד, נסו שוב')
+  }
+  return commitFiles(source.sha, Object.entries(changed).map(([path, content]) => ({ path, content })), message)
 }
 
 /** One commit on top of the branch head (refused if the head moved meanwhile). */

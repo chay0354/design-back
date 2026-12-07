@@ -11,7 +11,7 @@ import { inspectProducts, productGallery, storeProductImage } from '../lib/produ
 import { cleanProductImage } from '../lib/productImageClean.js'
 import { classifyThemeImages } from '../lib/gemini.js'
 import { suggestStyleChange } from '../lib/aiStyle.js'
-import { codeAgentConfigured, codeChangeStatus, makeCodeChange, planCodeChange, undoCodeChange } from '../lib/codeAgent.js'
+import { codeAgentConfigured, codeAgentStep, codeChangeStatus, undoCodeChange } from '../lib/codeAgent.js'
 import { askPackagesAgent, packagesContext } from '../lib/packagesAgent.js'
 import { versionForPackageId } from '../lib/themeProducts.js'
 import { Router } from 'express'
@@ -771,15 +771,9 @@ router.post(
 
 /** Code agent: changes the site's real code (two calls, each within the server's time limit). */
 router.post(
-  '/code-agent/plan',
+  '/code-agent/step',
   route(async (req, res) => {
-    res.json(await planCodeChange(req.body || {}))
-  }),
-)
-router.post(
-  '/code-agent/edit',
-  route(async (req, res) => {
-    const result = await makeCodeChange(req.body || {})
+    const result = await codeAgentStep(req.body || {})
     if (result.committed) await logChange(req, { entityId: 'site-code', action: 'code-agent', summary: `${result.summary} (${result.sha.slice(0, 7)})`, after: { sha: result.sha, files: result.files } })
     res.json(result)
   }),

@@ -41,3 +41,54 @@ test('site agent: a change that needs code is handed to the code agent', async (
     delete process.env.OPENAI_API_KEY
   }
 })
+
+test('code agent: searches, reads, edits and commits the real file, like a developer', async () => {
+  process.env.OPENAI_API_KEY = 'sk-test'
+  process.env.GITHUB_TOKEN = 'gh-test'
+  const page = 'export const Gift = () => (\n  <img\n    src="/assets/gift/gift-card.jpg"\n    className="mx-auto block w-full [mask-image:radial-gradient(ellipse_at_center,black_62%,transparent_76%)]"\n  />\n)'
+  const replies = [
+    [{ name: 'search', args: { pattern: 'gift-card' } }],
+    [{ name: 'read_file', args: { path: 'src/pages/GiftVoucherPage.tsx' } }],
+    [{ name: 'edit_file', args: { path: 'src/pages/GiftVoucherPage.tsx', find: ' [mask-image:radial-gradient(ellipse_at_center,black_62%,transparent_76%)]', replace: '' } }],
+    [{ name: 'finish', args: { summary: 'הורדתי את הפייד מהקצוות של כרטיס המתנה.', commitMessage: 'Remove gift card edge fade' } }],
+  ]
+  const seen = []
+  let committedTree = null
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url)
+    if (u.startsWith('https://api.openai.com/')) {
+      const body = JSON.parse(init.body)
+      seen.push(body.messages.at(-1))
+      const calls = replies.shift().map((c, i) => ({ id: `c${seen.length}${i}`, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } }))
+      return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: null, tool_calls: calls } }] }))
+    }
+    if (u.includes('/git/ref/heads/main')) return new Response(JSON.stringify({ object: { sha: 'h'.repeat(40) } }))
+    if (u.includes('/git/trees/') && init.method === 'GET') return new Response(JSON.stringify({ tree: [{ type: 'blob', path: 'src/pages/GiftVoucherPage.tsx', size: 300 }, { type: 'blob', path: 'package.json', size: 10 }] }))
+    if (u.endsWith('/graphql')) return new Response(JSON.stringify({ data: { repository: { f0: { text: page } } } }))
+    if (u.includes('/git/commits/') && init.method === 'GET') return new Response(JSON.stringify({ tree: { sha: 't'.repeat(40) } }))
+    if (u.endsWith('/git/trees')) {
+      committedTree = JSON.parse(init.body)
+      return new Response(JSON.stringify({ sha: 'n'.repeat(40) }))
+    }
+    if (u.endsWith('/git/commits')) return new Response(JSON.stringify({ sha: 'c'.repeat(40) }))
+    if (u.includes('/git/refs/heads/main')) return new Response(JSON.stringify({}))
+    throw new Error(`unexpected ${u}`)
+  }
+  try {
+    const { codeAgentStep } = await import(`../src/lib/codeAgent.js?loop=${Date.now()}`)
+    const r = await codeAgentStep({ request: 'תורידי לגמרי את ההעלמות בקצוות של כרטיס המתנה', route: '/admin' })
+    assert.equal(r.done, true)
+    assert.equal(r.committed, true)
+    assert.equal(r.sha, 'c'.repeat(40))
+    assert.match(seen[1].content, /GiftVoucherPage\.tsx:3/)
+    assert.match(seen[2].content, /mask-image/)
+    assert.equal(committedTree.tree[0].path, 'src/pages/GiftVoucherPage.tsx')
+    assert.ok(!committedTree.tree[0].content.includes('mask-image'))
+    assert.deepEqual(r.activity.slice(0, 2), ['מחפש בקוד: gift-card', 'קורא את GiftVoucherPage.tsx'])
+  } finally {
+    globalThis.fetch = realFetch
+    delete process.env.OPENAI_API_KEY
+    delete process.env.GITHUB_TOKEN
+  }
+})

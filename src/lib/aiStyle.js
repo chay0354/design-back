@@ -71,9 +71,8 @@ What you can change:
 1. TEXTS with a key (listed per page under TEXTS) — return them in "texts" by key. Prefer this when the text is in that list.
 2. ANY OTHER TEXT shown on a page (listed per page under OTHER TEXTS, including the admin panel) — return it in "replacements" as {"find": exact current text as listed, "replace": new text, "page": the page path, or "*" if it should change on every page}.
 3. IMAGES (listed per page under IMAGES) — in "images" by key; the new value must be the url of a picture she attached or one already on the site. Never invent a url.
-4. DESIGN of the public pages (not the admin panel) — CSS in "css". For one page prefix every selector with html[data-route="<page path>"]. Return only the new CSS for this request.
-5. FOOTER (every page) — key "footer.config" in "texts", value is the whole JSON below as a string.
-6. ANYTHING ELSE (the site's code): remove or add an icon, a button, a section or a field; change the admin panel's design or layout; move things; change how something works. Then set "needsCode": true and leave the other fields empty — a developer agent will change the site's code. Use it only when 1–5 cannot do what she asked (a text, picture, color or size change is never code).
+4. FOOTER (every page) — key "footer.config" in "texts", value is the whole JSON below as a string.
+5. EVERYTHING ELSE goes to the site's code: any design or look change (colors, sizes, fonts, spacing, shadows, fades, corners, borders), removing or adding an icon, a button, a section or a field, layout, the admin panel's design, how something works. Then set "needsCode": true and leave the other fields empty — a developer agent will change the site's real code. Only a change of words or of a picture is done here without code.
 ${files.length ? 'She attached pictures (you can see them): a picture to put on the site, or a reference for the look she wants — decide from her words.' : ''}
 
 All pages:
@@ -100,7 +99,7 @@ ${clip(publishedCss, 4000) || '(none)'}
 ${turns ? `Conversation so far:\n${turns}\n` : ''}
 Her request now: ${ask || '(only pictures attached)'}
 
-Answer JSON only: {"needsCode":false,"texts":{"<key>":"new text"},"replacements":[{"find":"...","replace":"...","page":"/path or *"}],"images":{"<key>":"url"},"css":"new css or \\"\\"","summary":"one or two short Hebrew sentences: what you changed and where, in plain words (no keys or code)","scope":"page" or "site"}`
+Answer JSON only: {"needsCode":false,"texts":{"<key>":"new text"},"replacements":[{"find":"...","replace":"...","page":"/path or *"}],"images":{"<key>":"url"},"css":"","summary":"one or two short Hebrew sentences: what you changed and where, in plain words (no keys or code)","scope":"page" or "site"}`
 }
 
 const siteBlock = (sitePages) => `She writes from the admin panel, not from a page: the change can be anywhere on the site. All the site's pages:
@@ -233,7 +232,7 @@ Answer JSON: {"css":"${wholeSite ? 'new css' : 'full css'} or \\"\\"","texts":{"
     return { needsCode: true, css: '', texts: {}, images: {}, replacements: [], summary: clip(answer?.summary, 600), scope: 'site' }
   }
   return {
-    css: sanitizeCss(answer?.css),
+    css: wholeSite ? '' : sanitizeCss(answer?.css),
     texts: outTexts,
     images: outImages,
     replacements,

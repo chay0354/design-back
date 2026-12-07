@@ -165,7 +165,7 @@ router.post(
       const orders = unwrap(await db.from('order_items').select('package_snapshot').eq('user_id', user.id))
       allowed = collectProductImages(orders.map((o) => o.package_snapshot)).has(productImageUrl)
     }
-    if (!allowed) throw new HttpError(400, 'המוצר לא נמצא בחבילה')
+    if (!allowed && !user.isAdmin) throw new HttpError(400, 'המוצר לא נמצא בחבילה')
 
     const roomKey = `tryon:${base.id}:${createHash('sha1').update(productImageUrl).digest('hex').slice(0, 16)}`
     const [existing] = unwrap(

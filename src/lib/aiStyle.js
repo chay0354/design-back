@@ -41,34 +41,108 @@ export function sanitizeCss(css) {
 
 const clip = (value, max) => String(value ?? '').slice(0, max)
 
-export async function suggestStyleChange({ request, path, viewport, outline, focus, history, draftCss, publishedCss }) {
+const TEXT_MAX = 4000
+const MAX_ATTACHMENTS = 4
+
+/** A site text the page shows (key + current text), as the browser collected it. */
+function cleanTextList(list) {
+  return (Array.isArray(list) ? list : [])
+    .slice(0, 400)
+    .map((t) => ({ key: clip(t?.key, 120), text: clip(t?.text, 1200) }))
+    .filter((t) => /^[\w.-]+$/.test(t.key))
+}
+function cleanImageList(list) {
+  return (Array.isArray(list) ? list : [])
+    .slice(0, 120)
+    .map((t) => ({ key: clip(t?.key, 120), src: clip(t?.src, 500), alt: clip(t?.alt, 120) }))
+    .filter((t) => /^[\w.-]+$/.test(t.key))
+}
+/** Pictures she attached in the chat: uploaded already (url) and sent small (dataUrl) so the AI can see them. */
+function cleanAttachments(list) {
+  return (Array.isArray(list) ? list : [])
+    .slice(0, MAX_ATTACHMENTS)
+    .map((a, i) => {
+      const match = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(String(a?.dataUrl || ''))
+      const url = String(a?.url || '').trim()
+      return match && /^https:\/\/\S+$/.test(url) ? { n: i + 1, url, name: clip(a?.name, 80), mimeType: match[1], data: match[2] } : null
+    })
+    .filter(Boolean)
+}
+
+/**
+ * The site agent: one request in plain Hebrew → design (CSS), text and image changes for the live site,
+ * all previewed in her browser and published together only when she approves.
+ */
+export async function suggestStyleChange({ request, path, viewport, outline, focus, history, draftCss, publishedCss, texts, images, draftTexts, footer, attachments }) {
   if (!geminiConfigured()) throw new HttpError(503, 'מפתח ה-AI לא מוגדר בשרת')
   const ask = clip(request, 1500).trim()
-  if (!ask) throw new HttpError(400, 'כתבו מה לשנות')
+  const files = cleanAttachments(attachments)
+  if (!ask && !files.length) throw new HttpError(400, 'כתבו מה לשנות')
+  const textList = cleanTextList(texts)
+  const imageList = cleanImageList(images)
+  const pending = draftTexts && typeof draftTexts === 'object' ? draftTexts : {}
   const turns = (Array.isArray(history) ? history : [])
     .slice(-8)
-    .map((t) => `${t.role === 'assistant' ? 'Assistant' : 'Admin'}: ${clip(t.text, 600)}`)
+    .map((t) => `${t.role === 'assistant' ? 'Agent' : 'Admin'}: ${clip(t.text, 600)}`)
     .join('\n')
   const prompt = `${SITE_GUIDE}
 
-You are the site's design assistant. The admin (the designer who owns the site, not a developer) asks for a visual change. Write the CSS that does exactly that, nothing more.
+You are the site agent of "Petite Dreams". The admin (the designer who owns the site, not a developer) asks for changes on the live site, in Hebrew. You can change three things, and you do exactly what she asked, nothing more:
+1. DESIGN — CSS for sizes, colors, spacing, alignment, hiding parts, phone vs desktop.
+2. TEXTS — any text in the TEXTS list below, by its key. Keep the site's warm, simple Hebrew voice. Use "\\n" for a line break. Only keys from the list.
+3. IMAGES — any image in the IMAGES list below, by its key. The new value must be the url of a picture she attached (ATTACHED PICTURES) or a url already shown on the site. Never invent a url.
+${files.length ? 'She attached pictures (you can see them). They may be a picture to put on the site, or a reference for the look she wants (colors, layout, style) — decide from her words; if it is unclear which, ask.' : ''}
 Current page: ${clip(path, 200)} — her screen: ${clip(viewport, 40)}.
 ${focus ? `She pointed at this element (most important):\n${clip(focus, 4000)}\n` : ''}
-Outline of the page as she sees it (tag, data attributes, classes, short text):
+Outline of the page as she sees it (tag, data attributes, classes, short text; data-site-text / data-site-image mark editable texts and images):
 ${clip(outline, 24000)}
 
+TEXTS on this page (key: current text):
+${textList.map((t) => `- ${t.key}: ${JSON.stringify(t.text)}`).join('\n') || '(none)'}
+
+IMAGES on this page (key: current url — alt):
+${imageList.map((t) => `- ${t.key}: ${t.src} — ${t.alt}`).join('\n') || '(none)'}
+
+FOOTER (every page; key "footer.config", value is this JSON — to change it return the whole JSON as a string):
+${clip(footer, 3000) || '(default)'}
+
+${files.length ? `ATTACHED PICTURES:\n${files.map((f) => `- picture ${f.n}${f.name ? ` (${f.name})` : ''}: ${f.url}`).join('\n')}\n` : ''}
 CSS already live on the site (published earlier; you may override it):
 ${clip(publishedCss, 6000) || '(none)'}
 
-${draftCss ? `Your previous suggestion in this conversation, which she is looking at now (refine it rather than starting over, and return the full updated CSS):\n${clip(draftCss, 6000)}\n` : ''}
+${draftCss || Object.keys(pending).length ? `Your previous suggestion in this conversation, which she is looking at now (refine it rather than starting over; return the FULL updated css and ALL text/image changes you still want):\ncss:\n${clip(draftCss, 6000) || '(none)'}\ntexts/images: ${clip(JSON.stringify(pending), 6000)}\n` : ''}
 ${turns ? `Conversation so far:\n${turns}\n` : ''}
-Her request now: ${ask}
+Her request now: ${ask || '(only pictures attached)'}
 
-Rules: CSS only (no JavaScript, no HTML, no @import, no external URLs). You cannot change texts or images — if she asks for that, set css to "" and explain in Hebrew that texts and pictures are changed in "טקסטים באתר" (edit mode on the page). If the request is unclear, set css to "" and ask one short question in Hebrew.
-Answer JSON: {"css":"...","summary":"one or two short Hebrew sentences describing what you changed, in her words","scope":"page" or "site"}`
-  const answer = await geminiJson([{ text: prompt }], { timeoutMs: 60000 })
+Rules: CSS only for design (no JavaScript, no HTML, no @import, no external URLs in CSS). If what she wants is on another page, tell her to open that page. If the request is unclear, change nothing and ask one short question in Hebrew.
+Answer JSON: {"css":"full css or \\"\\"","texts":{"<key>":"new text"},"images":{"<key>":"url"},"summary":"one or two short Hebrew sentences describing what you changed, in her words","scope":"page" or "site"}`
+
+  const parts = [{ text: prompt }]
+  for (const f of files) parts.push({ text: `Picture ${f.n}:` }, { inlineData: { mimeType: f.mimeType, data: f.data } })
+  const answer = await geminiJson(parts, { timeoutMs: 80000 })
+
+  const textKeys = new Set(textList.map((t) => t.key))
+  const allowedUrls = new Set([...files.map((f) => f.url), ...imageList.map((i) => i.src)])
+  const imageKeys = new Set(imageList.map((i) => i.key))
+  const outTexts = {}
+  for (const [key, value] of Object.entries(answer?.texts && typeof answer.texts === 'object' ? answer.texts : {})) {
+    if (key === 'footer.config') {
+      try {
+        const parsed = JSON.parse(String(value))
+        if (parsed && typeof parsed === 'object') outTexts[key] = JSON.stringify(parsed).slice(0, TEXT_MAX)
+      } catch {
+        // not valid JSON: ignored
+      }
+    } else if (textKeys.has(key) && typeof value === 'string') outTexts[key] = value.replace(/<[^>]*>/g, '').slice(0, TEXT_MAX)
+  }
+  const outImages = {}
+  for (const [key, value] of Object.entries(answer?.images && typeof answer.images === 'object' ? answer.images : {})) {
+    if (imageKeys.has(key) && allowedUrls.has(String(value).trim())) outImages[key] = String(value).trim()
+  }
   return {
     css: sanitizeCss(answer?.css),
+    texts: outTexts,
+    images: outImages,
     summary: clip(answer?.summary, 600) || 'הנה ההצעה',
     scope: answer?.scope === 'site' ? 'site' : 'page',
   }

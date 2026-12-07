@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { Router } from 'express'
 import { requireUser } from '../lib/auth.js'
 import { getAdmin, unwrap } from '../lib/supabaseAdmin.js'
@@ -9,7 +8,8 @@ import {
   copiedPackageRoom,
   fetchPackageImage,
   fetchProductImage,
-  generateProductPlacement,
+  generateMixMatch,
+  MAX_MIX_MATCH_PRODUCTS,
   generateRoomVisualization,
   normalizeImage,
   parseImageDataUrl,
@@ -135,56 +135,37 @@ async function publishedProductImages(db) {
 }
 
 /**
- * Tries one product from the shopping list on a finished visualization: the AI renders that
- * product into the visualized room. Results are stored, so the same product comes back at once.
- * Body: { visualizationId, productImageUrl, productName? }
+ * Mix & match: the client uploads the original photo of the room and picks products from the
+ * shopping list; the AI dresses exactly those products onto the original room.
+ * Body: { packageId, image: data:image/jpeg;base64,..., products: [{ imageUrl, name? }] }
  */
 router.post(
-  '/visualize/product',
+  '/mix-match',
   requireUser,
   route(async (req, res) => {
     const db = getAdmin()
     const user = req.user
-    const visualizationId = requireString(req.body?.visualizationId, 'visualizationId', { max: 60 })
-    const productImageUrl = requireString(req.body?.productImageUrl, 'productImageUrl', { max: 2000 }).trim()
-    const productName = requireString(req.body?.productName, 'productName', { max: 200, optional: true })
-    if (!/^[0-9a-f-]{36}$/i.test(visualizationId)) throw new HttpError(400, 'הדמיה לא תקינה')
-
-    const [base] = unwrap(
-      await db
-        .from('room_visualizations')
-        .select('id, user_id, package_id, image_path, status')
-        .eq('id', visualizationId)
-        .eq('user_id', user.id)
-        .limit(1),
-    )
-    if (!base?.image_path || base.status !== 'done') throw new HttpError(404, 'ההדמיה לא נמצאה, צרו הדמיה חדשה')
-
-    // Only product photos that are part of a package (or of this buyer's orders) are fetched.
-    let allowed = (await publishedProductImages(db)).has(productImageUrl)
-    if (!allowed) {
-      const orders = unwrap(await db.from('order_items').select('package_snapshot').eq('user_id', user.id))
-      allowed = collectProductImages(orders.map((o) => o.package_snapshot)).has(productImageUrl)
+    const packageId = requireString(req.body?.packageId, 'packageId', { max: 120 })
+    const photo = parseImageDataUrl(req.body?.image)
+    const raw = Array.isArray(req.body?.products) ? req.body.products : []
+    const products = []
+    for (const item of raw) {
+      const imageUrl = String(item?.imageUrl || '').trim()
+      if (!imageUrl || products.some((p) => p.imageUrl === imageUrl)) continue
+      products.push({ imageUrl: imageUrl.slice(0, 2000), name: String(item?.name || '').slice(0, 200) })
     }
-    if (!allowed && !user.isAdmin) throw new HttpError(400, 'המוצר לא נמצא בחבילה')
-
-    const roomKey = `tryon:${base.id}:${createHash('sha1').update(productImageUrl).digest('hex').slice(0, 16)}`
-    const [existing] = unwrap(
-      await db
-        .from('room_visualizations')
-        .select('image_path')
-        .eq('user_id', user.id)
-        .eq('room_key', roomKey)
-        .eq('status', 'tryon')
-        .order('created_at', { ascending: false })
-        .limit(1),
-    )
-    if (existing?.image_path) {
-      res.json({ imageUrl: await signedVisualizationUrl(db, existing.image_path), cached: true })
-      return
-    }
+    if (products.length === 0) throw new HttpError(400, 'בחרו לפחות מוצר אחד')
+    if (products.length > MAX_MIX_MATCH_PRODUCTS) throw new HttpError(400, `אפשר לבחור עד ${MAX_MIX_MATCH_PRODUCTS} מוצרים בכל פעם`)
 
     if (!user.isAdmin) {
+      const purchases = unwrap(await db.from('order_items').select('package_snapshot').eq('user_id', user.id))
+      if (purchases.length === 0) throw new HttpError(403, 'ההדמיה זמינה לאחר רכישת חבילת עיצוב')
+      // Only product photos that are part of a package (or of this buyer's orders) are fetched.
+      const published = await publishedProductImages(db)
+      const own = collectProductImages(purchases.map((o) => o.package_snapshot))
+      if (products.some((p) => !published.has(p.imageUrl) && !own.has(p.imageUrl))) {
+        throw new HttpError(400, 'אחד המוצרים לא נמצא בחבילה')
+      }
       const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
       const { count, error } = await db
         .from('room_visualizations')
@@ -201,31 +182,28 @@ router.post(
     const record = unwrap(
       await db
         .from('room_visualizations')
-        .insert({ user_id: user.id, package_id: base.package_id, room_key: roomKey, status: 'tryon_pending' })
+        .insert({ user_id: user.id, package_id: packageId, room_key: `mix:${products.length}`, status: 'tryon_pending' })
         .select('id')
         .single(),
     )
     try {
-      const [roomImage, productImage] = await Promise.all([
-        (async () => {
-          const { data, error } = await db.storage.from(VISUALIZATION_BUCKET).download(base.image_path)
-          if (error) throw error
-          return normalizeImage(Buffer.from(await data.arrayBuffer()), 'ההדמיה', 1600)
-        })(),
-        fetchProductImage(productImageUrl),
+      const [roomImage, ...images] = await Promise.all([
+        normalizeImage(Buffer.from(photo.data, 'base64'), 'תמונת החדר', 1600),
+        ...products.map((p) => fetchProductImage(p.imageUrl)),
       ])
+      const withImages = products.map((p, i) => ({ name: p.name, image: images[i] }))
       const started = Date.now()
       let result
       try {
-        result = await generateProductPlacement({ roomImage, productImage, productName, timeoutMs: 75000 })
+        result = await generateMixMatch({ roomImage, products: withImages, timeoutMs: 75000 })
       } catch (err) {
         // One more try when the model answered without an image and there is still time.
         if (!(err instanceof HttpError) || err.status !== 502 || Date.now() - started > 45000) throw err
-        console.warn('product placement retry', err.message)
-        result = await generateProductPlacement({ roomImage, productImage, productName, timeoutMs: 100000 - (Date.now() - started) })
+        console.warn('mix&match retry', err.message)
+        result = await generateMixMatch({ roomImage, products: withImages, timeoutMs: 100000 - (Date.now() - started) })
       }
       const extension = result.mimeType === 'image/jpeg' ? 'jpg' : result.mimeType === 'image/webp' ? 'webp' : 'png'
-      const path = `${user.id}/tryon/${record.id}.${extension}`
+      const path = `${user.id}/mix/${record.id}.${extension}`
       const { error: uploadError } = await db.storage
         .from(VISUALIZATION_BUCKET)
         .upload(path, result.buffer, { contentType: result.mimeType, upsert: true })
@@ -236,7 +214,7 @@ router.post(
           .update({ status: 'tryon', image_path: path, model: result.model })
           .eq('id', record.id),
       )
-      res.json({ imageUrl: await signedVisualizationUrl(db, path) })
+      res.json({ id: record.id, imageUrl: await signedVisualizationUrl(db, path) })
     } catch (err) {
       await db
         .from('room_visualizations')

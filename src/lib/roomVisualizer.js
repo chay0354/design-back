@@ -171,17 +171,28 @@ export async function normalizeImage(buffer, label = 'התמונה', maxSide = 1
   }
 }
 
-const PRODUCT_PLACEMENT_PROMPT =
-  'תמונה 1 היא הדמיה של חדר ילדים. תמונה 2 היא מוצר אחד מרשימת הקניות של חבילת העיצוב.\n' +
-  'ערוך את תמונה 1 כך שהמוצר מתמונה 2 יופיע בחדר במקום הטבעי שלו (שטיח על הרצפה, וילון על החלון, מנורה מהתקרה, מדף או תמונה על הקיר, רהיט ליד הקיר וכו׳). ' +
-  'אם כבר יש בחדר פריט מאותו סוג – החלף אותו במוצר הזה. שמור על המוצר נאמן למקור: אותה צורה, צבע, דוגמה וחומר, בגודל ריאלי ביחס לחדר. ' +
-  'כל שאר החדר נשאר בדיוק כמו שהוא: אותם קירות, חלון, רצפה, תאורה, רהיטים וזווית צילום. אל תוסיף טקסט, מסגרות או רקע לבן.\n' +
-  'Edit image 1 (a kids room). Place the product from image 2 where it naturally belongs, replacing an existing item of the same kind if there is one. ' +
-  'Keep the product faithful (shape, color, pattern, material) and realistically scaled. Keep everything else in the room exactly as it is, same camera angle. Return one photorealistic image.'
+const MIX_MATCH_PROMPT =
+  'אתה מעצב פנים שעורך צילום אמיתי של חדר ילדים. התמונה הראשונה היא צילום החדר המקורי של הלקוח – זה הבסיס היחיד לעריכה. ' +
+  'אחריה מגיעות תמונות של מוצרים שהלקוח בחר מרשימת הקניות. הוסף לחדר את כל המוצרים האלה, וכל השאר נשאר בדיוק כמו בצילום.\n' +
+  'כללים:\n' +
+  '1. אותו חדר, אותה זווית צילום, אותו חלון, אותן דלתות, קירות, רצפה, ארונות ותאורה. אל תשנה את המבנה, אל תזיז קירות ואל תחליף את החדר בחדר אחר.\n' +
+  '2. כל מוצר מוצב במקום הטבעי שלו: שטיח על הרצפה, וילון על החלון, מנורה מהתקרה או על שידה, מדפים ותמונות על הקיר, מיטה/כוורת/כורסה ליד קיר פנוי, סלסלות ובובות על מדף או ברצפה.\n' +
+  '3. אם בחדר כבר יש פריט מאותו סוג (למשל שטיח אחר) – החלף אותו במוצר שנבחר. אל תסיר דברים אחרים.\n' +
+  '4. המוצר נאמן לתמונה שלו: אותה צורה, צבע, דוגמה וחומר, בגודל אמיתי ביחס לחדר, עם צל ותאורה שמתאימים לחדר.\n' +
+  '5. התוצאה היא צילום ריאליסטי אחד של החדר. בלי טקסט, בלי קולאז׳, בלי מסגרות ובלי רקע לבן של תמונת מוצר.\n' +
+  "Edit the client's real room photo (first image). Add every selected product (the following images) where it naturally belongs, " +
+  'replacing an existing item of the same kind. Keep the room itself exactly as photographed: same walls, window, floor, built-ins, light and camera angle. ' +
+  'Products must match their photos (shape, color, pattern, material) at realistic scale. Return one photorealistic image of the same room.'
 
-/** Renders one product from the shopping list into an existing room visualization. */
-export async function generateProductPlacement({ roomImage, productImage, productName = '', timeoutMs = 80000 }) {
+export const MAX_MIX_MATCH_PRODUCTS = 5
+
+/** Mix & match: dresses the products the client picked onto the photo of the client's own room. */
+export async function generateMixMatch({ roomImage, products, timeoutMs = 90000 }) {
   if (!process.env.GEMINI_API_KEY) throw new HttpError(503, 'שירות ההדמיה עדיין לא הוגדר')
+  const productParts = products.flatMap((product, index) => [
+    { text: `מוצר ${index + 1}${product.name ? `: ${String(product.name).slice(0, 120)}` : ''}` },
+    { inlineData: product.image },
+  ])
   const { json, model } = await generateWithFallback(
     'image',
     {
@@ -189,23 +200,23 @@ export async function generateProductPlacement({ roomImage, productImage, produc
         {
           role: 'user',
           parts: [
-            { text: PRODUCT_PLACEMENT_PROMPT },
-            { text: 'תמונה 1 – החדר (הבסיס לעריכה).' },
+            { text: MIX_MATCH_PROMPT },
+            { text: 'צילום החדר המקורי של הלקוח (הבסיס לעריכה):' },
             { inlineData: roomImage },
-            { text: `תמונה 2 – המוצר${productName ? `: ${String(productName).slice(0, 120)}` : ''}.` },
-            { inlineData: productImage },
+            ...productParts,
+            { text: `הוסף לצילום החדר את ${products.length === 1 ? 'המוצר' : `כל ${products.length} המוצרים`} ושמור על החדר עצמו בדיוק כמו שהוא.` },
           ],
         },
       ],
       generationConfig: { responseModalities: ['TEXT', 'IMAGE'] },
     },
-    { timeoutMs, timeoutMessage: 'ההדמיה לקחה יותר מדי זמן, נסו שוב', errorMessage: 'לא הצלחנו להלביש את המוצר, נסו שוב' },
+    { timeoutMs, timeoutMessage: 'ההדמיה לקחה יותר מדי זמן, נסו שוב', errorMessage: 'לא הצלחנו להלביש את המוצרים, נסו שוב' },
   )
   const parts = json.candidates?.[0]?.content?.parts || []
   const image = parts.find((part) => part.inlineData?.data)?.inlineData
   if (!image) {
-    console.error('Gemini returned no product image', json.candidates?.[0]?.finishReason, json.promptFeedback)
-    throw new HttpError(502, 'לא הצלחנו להלביש את המוצר הזה, נסו מוצר אחר')
+    console.error('Gemini returned no mix&match image', json.candidates?.[0]?.finishReason, json.promptFeedback)
+    throw new HttpError(502, 'לא הצלחנו להלביש את המוצרים על התמונה הזו. נסו שוב או תמונה אחרת של החדר')
   }
   return { model, mimeType: image.mimeType || 'image/png', buffer: Buffer.from(image.data, 'base64') }
 }

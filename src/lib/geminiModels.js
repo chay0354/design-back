@@ -10,6 +10,8 @@ const API = 'https://generativelanguage.googleapis.com/v1beta'
 
 export const IMAGE_MODELS = ['gemini-3-pro-image-preview', 'gemini-2.5-flash-image', 'gemini-2.5-flash-image-preview', 'gemini-2.0-flash-preview-image-generation']
 export const TEXT_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']
+/** For answers that need careful reasoning over a lot of data (the packages agent); falls back to the text models. */
+export const REASONING_MODELS = ['gemini-3-pro-preview', 'gemini-2.5-pro', ...TEXT_MODELS]
 
 const working = { image: null, text: null }
 let available = null // Set of model ids, from the models list (null = unknown)
@@ -47,8 +49,9 @@ export async function listModels({ fresh = false } = {}) {
 
 /** The models to try, best first: the remembered working one, the env one, then the known ones that exist. */
 export async function modelCandidates(kind) {
-  const env = kind === 'image' ? process.env.GEMINI_IMAGE_MODEL : process.env.GEMINI_TEXT_MODEL
-  const known = kind === 'image' ? IMAGE_MODELS : TEXT_MODELS
+  const env =
+    kind === 'image' ? process.env.GEMINI_IMAGE_MODEL : kind === 'reasoning' ? process.env.GEMINI_REASONING_MODEL : process.env.GEMINI_TEXT_MODEL
+  const known = kind === 'image' ? IMAGE_MODELS : kind === 'reasoning' ? REASONING_MODELS : TEXT_MODELS
   const list = await listModels()
   let ordered = [...new Set([working[kind], env, ...known].filter(Boolean))]
   if (list && list.size) {

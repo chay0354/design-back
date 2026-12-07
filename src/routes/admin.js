@@ -11,6 +11,7 @@ import { inspectProducts, productGallery, storeProductImage } from '../lib/produ
 import { cleanProductImage } from '../lib/productImageClean.js'
 import { classifyThemeImages } from '../lib/gemini.js'
 import { suggestStyleChange } from '../lib/aiStyle.js'
+import { askPackagesAgent, packagesContext } from '../lib/packagesAgent.js'
 import { versionForPackageId } from '../lib/themeProducts.js'
 import { Router } from 'express'
 import { requireAdmin } from '../lib/auth.js'
@@ -740,6 +741,22 @@ router.get(
   '/google/status',
   route(async (_req, res) => {
     res.json(await connectionStatus())
+  }),
+)
+
+/** Packages management: purchases and link problems for the packages flowchart. */
+router.get(
+  '/packages/overview',
+  route(async (_req, res) => {
+    res.json(await packagesContext())
+  }),
+)
+
+/** Packages agent: answers about the packages and proposes changes the admin approves. */
+router.post(
+  '/packages/agent',
+  route(async (req, res) => {
+    res.json(await askPackagesAgent(req.body || {}))
   }),
 )
 

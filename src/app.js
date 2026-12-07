@@ -191,7 +191,8 @@ app.use((err, req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', origin)
     res.setHeader('Vary', 'Origin')
   }
-  res.status(500).json({ error: String(err) })
+  const message = err instanceof Error ? err.message : typeof err?.message === 'string' ? err.message : String(err)
+  res.status(500).json({ error: message || 'שגיאת שרת, נסו שוב' })
 })
 
 export default app

@@ -81,3 +81,42 @@ test('site agent, whole site: sees every page and may change a text on any of th
     delete process.env.OPENAI_API_KEY
   }
 })
+
+test('site agent, whole site: any shown text (also in the admin) can be replaced; texts that are not shown are refused', async () => {
+  process.env.OPENAI_API_KEY = 'sk-test'
+  const realFetch = globalThis.fetch
+  let body
+  globalThis.fetch = async (_url, init) => {
+    body = JSON.parse(init.body)
+    const answer = {
+      replacements: [
+        { find: 'סוכן האתר', replace: 'סוכן העריכה של האתר', page: '/admin' },
+        { find: 'טקסט שלא קיים בשום מקום', replace: 'x', page: '/' },
+      ],
+      texts: {},
+      images: {},
+      css: '',
+      summary: 'שיניתי את הכותרת במסך הסוכן',
+    }
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }))
+  }
+  try {
+    const { suggestStyleChange } = await import(`../src/lib/aiStyle.js?repl=${Date.now()}`)
+    const out = await suggestStyleChange({
+      request: 'תשנה את הטקסט סוכן האתר לסוכן העריכה של האתר',
+      pages: [
+        { path: '/', label: 'בית', texts: [], images: [], visible: ['ברוכים הבאים'] },
+        { path: '/admin', label: 'לוח הניהול', texts: [], images: [], visible: ['סוכן האתר', 'כותבים מה לשנות באתר'] },
+      ],
+    })
+    assert.deepEqual(out.replacements, [{ find: 'סוכן האתר', replace: 'סוכן העריכה של האתר', page: '/admin' }])
+    // The strong model, and a prompt that tells it to act rather than ask for technical details.
+    assert.equal(body.model, 'gpt-5')
+    const prompt = body.messages.find((m) => m.role === 'user').content[0].text
+    assert.match(prompt, /Never ask her for technical details/)
+    assert.match(prompt, /OTHER TEXTS:\n- "סוכן האתר"/)
+  } finally {
+    globalThis.fetch = realFetch
+    delete process.env.OPENAI_API_KEY
+  }
+})

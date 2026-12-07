@@ -12,9 +12,9 @@ export const DEFAULT_TEXT_MODEL = 'gemini-2.5-flash'
 export const geminiConfigured = () => Boolean(process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY)
 
 /** Sends text and images, and returns the parsed JSON answer. */
-export async function geminiJson(parts, { timeoutMs = 45000 } = {}) {
+export async function geminiJson(parts, { timeoutMs = 45000, kind = 'text' } = {}) {
   const { json } = await generateWithFallback(
-    'text',
+    kind,
     { contents: [{ role: 'user', parts }], generationConfig: { responseMimeType: 'application/json', temperature: 0.1 } },
     { timeoutMs, timeoutMessage: 'ה-AI לא ענה בזמן, נסו שוב' },
   )

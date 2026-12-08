@@ -270,6 +270,29 @@ export function runTool(name, args, files, changed, originals = {}) {
   return [`unknown tool ${name}`, '']
 }
 
+/** Imports and top-level declarations in a changed file that nothing uses (strict tsc fails on them). */
+export function unusedNames(path, text) {
+  if (typeof text !== 'string' || !/\.tsx?$/.test(path)) return []
+  const names = new Set()
+  for (const m of text.matchAll(/^import\s+(?:type\s+)?([^'"]+?)\s+from\s+['"]/gm)) {
+    const clause = m[1]
+    const def = /^([A-Za-z_$][\w$]*)\s*(,|$)/.exec(clause.trim())
+    if (def) names.add(def[1])
+    const braces = /\{([^}]*)\}/.exec(clause)
+    if (braces) for (const part of braces[1].split(',')) {
+      const local = part.trim().replace(/^type\s+/, '').split(/\s+as\s+/).pop()?.trim()
+      if (local) names.add(local)
+    }
+  }
+  for (const m of text.matchAll(/^(?:function|const|let|class)\s+([A-Za-z_$][\w$]*)/gm)) names.add(m[1])
+  const out = []
+  for (const name of names) {
+    const uses = text.match(new RegExp(`(?<![\\w$])(?<![^.]\\.)${name.replace(/\$/g, '\\$')}(?![\\w$])`, 'g'))?.length ?? 0
+    if (uses <= 1) out.push(`${path}: ${name}`)
+  }
+  return out
+}
+
 const KIND = { image: 'picture', video: 'video', file: 'file' }
 /** Files she uploaded (now, and earlier in her uploads library), with how to put each kind on the site. */
 export function describeUploads(attachments, media) {
@@ -337,6 +360,14 @@ export async function codeAgentStep({ request, history, screen, route, attachmen
       if (call.function?.name === 'finish') {
         const paths = Object.keys(changed)
         if (!paths.length) return { done: true, committed: false, summary: clip(args.summary, 600) || 'לא שיניתי כלום', activity }
+        // The build runs strict tsc: leftovers (an import or function nothing uses any more) fail it.
+        const leftovers = paths.flatMap((p) => unusedNames(p, changed[p]))
+        if (leftovers.length && !state?.checked) {
+          state = { ...(state || {}), checked: true }
+          activity.push('בודק שהקוד תקין')
+          messages.push({ role: 'tool', tool_call_id: call.id, content: `Not finished: the build (strict tsc) would fail on names that are declared but never used:\n${leftovers.join('\n')}\nRemove them (or use them), then call finish again.` })
+          continue
+        }
         const message = `Site agent: ${clip(args.commitMessage, 120) || 'change requested by the admin'}\n\nRequested in the admin's site agent: ${clip(request, 400)}`
         const sha = await commitOnHead(changed, originals, message)
         return { done: true, committed: true, sha, files: paths, summary: clip(args.summary, 600) || 'שיניתי את הקוד', activity }
@@ -346,7 +377,7 @@ export async function codeAgentStep({ request, history, screen, route, attachmen
       messages.push({ role: 'tool', tool_call_id: call.id, content: clip(result, 40000) })
     }
   }
-  return { done: false, state: { messages, changed, originals }, activity }
+  return { done: false, state: { messages, changed, originals, checked: Boolean(state?.checked) }, activity }
 }
 
 /** Commits the agent's files on the current head, unless one of them changed since the agent read it. */

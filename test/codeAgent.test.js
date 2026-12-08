@@ -121,3 +121,10 @@ test('uploads: a video she attached reaches the site agent and the code agent wi
     delete process.env.OPENAI_API_KEY
   }
 })
+
+test('code agent: leftovers that would break the build are caught before saving', async () => {
+  const { unusedNames } = await import('../src/lib/codeAgent.js')
+  const page = "import { useState, type FC } from 'react'\nimport Foo from './y'\nfunction scrollToSection(id: string) { return id }\nconst ROLES = ['a']\nexport default function P() { const [a] = useState(0); const f: FC | null = null; return [...ROLES, a, f] }"
+  assert.deepEqual(unusedNames('src/pages/LandingPage.tsx', page), ['src/pages/LandingPage.tsx: Foo', 'src/pages/LandingPage.tsx: scrollToSection'])
+  assert.deepEqual(unusedNames('src/index.css', 'a{}'), [])
+})

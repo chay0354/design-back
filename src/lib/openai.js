@@ -87,7 +87,7 @@ export async function openaiGenerate(kind, body, { timeoutMs = 90000, timeoutMes
     }
     if (res.status === 401) throw new HttpError(503, 'מפתח ה-OpenAI לא תקין')
     if (res.status === 429) {
-      throw new HttpError(503, /quota|billing/i.test(String(error?.message)) ? 'נגמרה המכסה בחשבון ה-OpenAI (בדקו חיוב)' : 'שירות ה-AI עמוס כרגע — נסו שוב בעוד דקה')
+      throw new HttpError(503, /quota|billing|credit/i.test(String(error?.message)) ? 'נגמר הקרדיט בחשבון ה-OpenAI. צריך להוסיף קרדיט בחשבון (platform.openai.com ← Billing) ואז לנסות שוב' : 'שירות ה-AI עמוס כרגע — נסו שוב בעוד דקה')
     }
     throw new HttpError(502, errorMessage)
   }

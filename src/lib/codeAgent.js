@@ -217,7 +217,7 @@ async function chat(messages, deadline) {
     console.error('code agent model failed', model, res.status, last)
     if (res.status === 404 || json?.error?.code === 'model_not_found') continue
     if (res.status === 401) throw new HttpError(503, 'מפתח ה-OpenAI לא תקין')
-    if (res.status === 429) throw new HttpError(503, 'שירות ה-AI עמוס או שנגמרה המכסה, נסו שוב בעוד דקה')
+    if (res.status === 429) throw new HttpError(503, /quota|billing|credit/i.test(String(last)) ? 'נגמר הקרדיט בחשבון ה-OpenAI. צריך להוסיף קרדיט בחשבון (platform.openai.com ← Billing) ואז לנסות שוב' : 'שירות ה-AI עמוס כרגע, נסו שוב בעוד דקה')
     throw new HttpError(502, 'שירות ה-AI החזיר שגיאה')
   }
   throw new HttpError(502, `לא נמצא מודל זמין (${clip(last, 100)})`)

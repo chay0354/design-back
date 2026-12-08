@@ -11,7 +11,7 @@ import { inspectProducts, productGallery, storeProductImage } from '../lib/produ
 import { cleanProductImage } from '../lib/productImageClean.js'
 import { classifyThemeImages } from '../lib/gemini.js'
 import { suggestStyleChange } from '../lib/aiStyle.js'
-import { codeAgentConfigured, codeAgentStep, codeChangeStatus, undoCodeChange } from '../lib/codeAgent.js'
+import { codeAgentConfigured, codeAgentStep, codeChangeStatus, discardCodeChange, publishCodeChange, undoCodeChange } from '../lib/codeAgent.js'
 import { askPackagesAgent, packagesContext } from '../lib/packagesAgent.js'
 import { versionForPackageId } from '../lib/themeProducts.js'
 import { Router } from 'express'
@@ -783,6 +783,20 @@ router.get(
   route(async (req, res) => {
     if (!req.query.sha) return res.json({ configured: codeAgentConfigured() })
     res.json(await codeChangeStatus(String(req.query.sha)))
+  }),
+)
+router.post(
+  '/code-agent/publish',
+  route(async (req, res) => {
+    const result = await publishCodeChange(String(req.body?.sha || ''))
+    await logChange(req, { entityId: 'site-code', action: 'code-agent-publish', summary: `published ${result.sha.slice(0, 7)}`, after: result })
+    res.json(result)
+  }),
+)
+router.post(
+  '/code-agent/discard',
+  route(async (req, res) => {
+    res.json(await discardCodeChange(String(req.body?.sha || '')))
   }),
 )
 router.post(

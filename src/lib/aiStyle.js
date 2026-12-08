@@ -56,7 +56,7 @@ ${imageList.map((t) => `- ${t.key}: ${t.src} — ${t.alt}`).join('\n') || '(none
 `
 
 /** The one-box agent in the admin: it acts on her words at once (every change can be undone). */
-function wholeSitePrompt({ sitePages, files, uploads = [], footer, publishedCss, turns, ask }) {
+function wholeSitePrompt({ sitePages, files, uploads = [], notes = [], footer, publishedCss, turns, ask }) {
   return `${SITE_GUIDE}
 
 You are the editing agent of the "Petite Dreams" website. The site owner (a designer, not a developer) writes in Hebrew what she wants changed, from the admin panel. Your job is to MAKE the change, right now.
@@ -73,6 +73,8 @@ What you can change:
 3. IMAGES (listed per page under IMAGES) — in "images" by key; the new value must be the url of a picture she attached or one already on the site. Never invent a url.
 4. FOOTER (every page) — key "footer.config" in "texts", value is the whole JSON below as a string.
 5. EVERYTHING ELSE goes to the site's code: any design or look change (colors, sizes, fonts, spacing, shadows, fades, corners, borders), removing or adding an icon, a button, a section or a field, layout, the admin panel's design, how something works. Then set "needsCode": true and leave the other fields empty — a developer agent will change the site's real code. Only a change of words or of a picture is done here without code.
+6. SAVING MATERIAL FOR LATER: when she sends material to keep and not act on yet (a brief or a part of one — "חלק 4 מתוך 15", "שמור", "אל תתחיל עד…", a long spec she says she will continue), do NOT change anything: return "note": {"title": "a short Hebrew title, e.g. בריף דף הבית — חלק 4 מתוך 15"}; her whole message is saved as it is. In the summary confirm in one sentence what was saved (and the part number). When she later says to start ("תתחיל", "בצע"), that is a request to act on the SAVED NOTES: usually code ("needsCode": true).
+${notes.length ? `SAVED NOTES so far: ${notes.map((n) => `"${n.title}"`).join(', ')}.` : ''}
 ${files.length ? 'She attached pictures (you can see them): a picture to put on the site, or a reference for the look she wants — decide from her words.' : ''}
 
 All pages:
@@ -103,7 +105,7 @@ ${clip(publishedCss, 4000) || '(none)'}
 ${turns ? `Conversation so far:\n${turns}\n` : ''}
 Her request now: ${ask || '(only pictures attached)'}
 
-Answer JSON only: {"needsCode":false,"texts":{"<key>":"new text"},"replacements":[{"find":"...","replace":"...","page":"/path or *"}],"images":{"<key>":"url"},"css":"","summary":"one or two short Hebrew sentences: what you changed and where, in plain words (no keys or code)","scope":"page" or "site"}`
+Answer JSON only: {"needsCode":false,"note":null,"texts":{"<key>":"new text"},"replacements":[{"find":"...","replace":"...","page":"/path or *"}],"images":{"<key>":"url"},"css":"","summary":"one or two short Hebrew sentences: what you changed and where, in plain words (no keys or code)","scope":"page" or "site"}`
 }
 
 const siteBlock = (sitePages) => `She writes from the admin panel, not from a page: the change can be anywhere on the site. All the site's pages:
@@ -160,9 +162,9 @@ function cleanAttachments(list) {
  * The site agent: one request in plain Hebrew → design (CSS), text and image changes for the live site,
  * all previewed in her browser and published together only when she approves.
  */
-export async function suggestStyleChange({ request, path, viewport, outline, focus, history, draftCss, publishedCss, texts, images, draftTexts, footer, attachments, media, pages }) {
+export async function suggestStyleChange({ request, path, viewport, outline, focus, history, draftCss, publishedCss, texts, images, draftTexts, footer, attachments, media, notes, pages }) {
   if (!geminiConfigured()) throw new HttpError(503, 'מפתח ה-AI לא מוגדר בשרת')
-  const ask = clip(request, 1500).trim()
+  const ask = clip(request, 6000).trim()
   const files = cleanAttachments(attachments)
   const uploads = cleanUploads(attachments, media)
   if (!ask && !files.length && !uploads.some((u) => u.now)) throw new HttpError(400, 'כתבו מה לשנות')
@@ -180,11 +182,12 @@ export async function suggestStyleChange({ request, path, viewport, outline, foc
   const imageList = wholeSite ? sitePages.flatMap((pg) => pg.images) : cleanImageList(images)
   const pending = draftTexts && typeof draftTexts === 'object' ? draftTexts : {}
   const turns = (Array.isArray(history) ? history : [])
-    .slice(-8)
-    .map((t) => `${t.role === 'assistant' ? 'Agent' : 'Admin'}: ${clip(t.text, 600)}`)
+    .slice(-12)
+    .map((t) => `${t.role === 'assistant' ? 'Agent' : 'Admin'}: ${clip(t.text, 1500)}`)
     .join('\n')
+  const savedNotes = (Array.isArray(notes) ? notes : []).filter((n) => n && n.title).slice(-40).map((n) => ({ title: clip(n.title, 120) }))
   const prompt = wholeSite
-    ? wholeSitePrompt({ sitePages, files, uploads, footer, publishedCss, turns, ask })
+    ? wholeSitePrompt({ sitePages, files, uploads, notes: savedNotes, footer, publishedCss, turns, ask })
     : `${SITE_GUIDE}
 
 You are the site agent of "Petite Dreams". The admin (the designer who owns the site, not a developer) asks for changes on the live site, in Hebrew. You can change three things, and you do exactly what she asked, nothing more:
@@ -241,6 +244,9 @@ Answer JSON: {"css":"${wholeSite ? 'new css' : 'full css'} or \\"\\"","texts":{"
   const outImages = {}
   for (const [key, value] of Object.entries(answer?.images && typeof answer.images === 'object' ? answer.images : {})) {
     if (imageKeys.has(key) && allowedUrls.has(String(value).trim())) outImages[key] = String(value).trim()
+  }
+  if (wholeSite && answer?.note && typeof answer.note === 'object' && clip(answer.note.title, 120).trim()) {
+    return { note: { title: clip(answer.note.title, 120).trim() }, css: '', texts: {}, images: {}, replacements: [], summary: clip(answer?.summary, 600) || 'שמרתי', scope: 'site' }
   }
   if (wholeSite && answer?.needsCode === true) {
     return { needsCode: true, css: '', texts: {}, images: {}, replacements: [], summary: clip(answer?.summary, 600), scope: 'site' }

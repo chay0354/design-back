@@ -1,12 +1,14 @@
+import ts from 'typescript'
 import { HttpError } from './http.js'
 
 /**
  * The code agent: when a change cannot be made with texts, images or styling (remove an icon, change
  * the admin panel, move or add things…), the site agent changes the site's real code, the way a
  * developer would. It reads the site's source from GitHub, picks the files that matter, writes exact
- * search-and-replace edits, and commits them to the site's main branch. Vercel then builds and
- * publishes the site; a build that fails never reaches visitors (and is undone), and every change
- * can be undone with one click.
+ * search-and-replace edits, checks them (syntax, leftovers that fail the strict build) and commits them
+ * to a separate branch. Vercel builds that branch as a test; only a change that built is moved to the
+ * site's main branch (and goes live). A change that does not build never touches the live site, and
+ * every change can be undone with one click.
  *
  * Needs GITHUB_TOKEN (fine-grained, the site repository only: Contents read/write, Commit statuses read).
  */
@@ -149,6 +151,7 @@ const SYSTEM = `${RULES}
 
 You are the site's developer, working like a careful senior engineer in a code editor. The site owner (a designer, not a developer) writes in Hebrew what she wants changed. Make exactly that change in the code, completely, keeping the site's style.
 Work with the tools: search to find where things are, read the files (read before you edit), edit with exact search-and-replace, then call finish. Look at how the element is really built (classes, masks, gradients, overlays, pseudo-elements, wrappers) and change the real source of what she sees — never stack overrides on top. If something appears in several places she means, change all of them.
+Never store her messages, briefs, notes or pasted texts in code files to "keep them for later": they are saved for you outside the code (see SAVED NOTES). Only write code that the site uses.
 Be efficient: a few searches and reads, then edit. When you are done call finish with a short plain Hebrew summary of what changed (no code, no file names). If it truly cannot be done, call finish without edits and explain why in plain Hebrew.`
 
 const TOOLS = [
@@ -270,6 +273,16 @@ export function runTool(name, args, files, changed, originals = {}) {
   return [`unknown tool ${name}`, '']
 }
 
+/** Syntax errors in a changed file (what made the build fail when a long text was pasted into code). */
+export function syntaxProblems(path, text) {
+  if (typeof text !== 'string' || !/\.tsx?$/.test(path)) return []
+  const out = ts.transpileModule(text, { reportDiagnostics: true, fileName: path.split('/').pop(), compilerOptions: { jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } })
+  return (out.diagnostics || []).slice(0, 8).map((d) => {
+    const line = d.file && d.start !== undefined ? d.file.getLineAndCharacterOfPosition(d.start).line + 1 : '?'
+    return `${path}:${line}: ${ts.flattenDiagnosticMessageText(d.messageText, ' ')}`
+  })
+}
+
 /** Imports and top-level declarations in a changed file that nothing uses (strict tsc fails on them). */
 export function unusedNames(path, text) {
   if (typeof text !== 'string' || !/\.tsx?$/.test(path)) return []
@@ -291,6 +304,21 @@ export function unusedNames(path, text) {
     if (uses <= 1) out.push(`${path}: ${name}`)
   }
   return out
+}
+
+/** Notes and briefs she saved in the agent (outside the code), for requests that refer to them. */
+export function describeNotes(notes) {
+  const list = (Array.isArray(notes) ? notes : []).filter((n) => n && typeof n.text === 'string' && n.text.trim())
+  if (!list.length) return ''
+  let budget = 60000
+  const parts = []
+  for (const n of list) {
+    const text = clip(n.text, Math.max(0, budget))
+    budget -= text.length
+    parts.push(`--- ${clip(n.title, 120) || 'הערה'} ---\n${text}`)
+    if (budget <= 0) break
+  }
+  return `SAVED NOTES (briefs and material she saved in the agent; use them when her request refers to them):\n${parts.join('\n\n')}`
 }
 
 const KIND = { image: 'picture', video: 'video', file: 'file' }
@@ -315,14 +343,15 @@ export function describeUploads(attachments, media) {
  * One round of the code agent (fits within the server's time limit). The conversation state goes back
  * to the browser and returns with the next round, until the agent finishes and the change is committed.
  */
-export async function codeAgentStep({ request, history, screen, route, attachments, media, state }) {
+export async function codeAgentStep({ request, history, screen, route, attachments, media, notes, buildErrors, state }) {
   const deadline = Date.now() + 95000
   const source = await loadSource()
   let { messages, changed = {}, originals = {} } = state && Array.isArray(state.messages) ? state : {}
   if (!messages) {
-    const ask = clip(request, 2000).trim()
+    const ask = clip(request, 12000).trim()
     if (!ask) throw new HttpError(400, 'כתבו מה לשנות')
     const uploads = describeUploads(attachments, media)
+    const saved = describeNotes(notes)
     messages = [
       { role: 'system', content: SYSTEM },
       {
@@ -331,8 +360,12 @@ export async function codeAgentStep({ request, history, screen, route, attachmen
           route ? `She is on: ${clip(route, 120)}` : '',
           Array.isArray(screen) && screen.length ? `Texts on her screen: ${screen.slice(0, 60).map((t) => clip(t, 120)).join(' | ')}` : '',
           uploads,
-          Array.isArray(history) && history.length ? `Conversation so far:\n${history.slice(-6).map((t) => `${t.role === 'assistant' ? 'Agent' : 'Admin'}: ${clip(t.text, 400)}`).join('\n')}` : '',
+          saved,
+          Array.isArray(history) && history.length ? `Conversation so far:\n${history.slice(-12).map((t) => `${t.role === 'assistant' ? 'Agent' : 'Admin'}: ${clip(t.text, 3000)}`).join('\n')}` : '',
           `Her request: ${ask}`,
+          Array.isArray(buildErrors) && buildErrors.length
+            ? `IMPORTANT: a first attempt at this request did not build, so it was not published. The build said:\n${buildErrors.slice(0, 20).map((e) => clip(e, 300)).join('\n')}\nMake the change again, correctly, avoiding these errors.`
+            : '',
         ]
           .filter(Boolean)
           .join('\n\n'),
@@ -360,16 +393,23 @@ export async function codeAgentStep({ request, history, screen, route, attachmen
       if (call.function?.name === 'finish') {
         const paths = Object.keys(changed)
         if (!paths.length) return { done: true, committed: false, summary: clip(args.summary, 600) || 'לא שיניתי כלום', activity }
-        // The build runs strict tsc: leftovers (an import or function nothing uses any more) fail it.
+        // The build runs strict tsc: syntax errors and leftovers (an import or function nothing uses) fail it.
+        const broken = paths.flatMap((p) => syntaxProblems(p, changed[p]))
         const leftovers = paths.flatMap((p) => unusedNames(p, changed[p]))
-        if (leftovers.length && !state?.checked) {
-          state = { ...(state || {}), checked: true }
-          activity.push('בודק שהקוד תקין')
-          messages.push({ role: 'tool', tool_call_id: call.id, content: `Not finished: the build (strict tsc) would fail on names that are declared but never used:\n${leftovers.join('\n')}\nRemove them (or use them), then call finish again.` })
+        const checks = Number(state?.checks || 0)
+        if ((broken.length || leftovers.length) && checks < 3) {
+          state = { ...(state || {}), checks: checks + 1 }
+          activity.push('בודק שהקוד תקין ומתקן')
+          messages.push({
+            role: 'tool',
+            tool_call_id: call.id,
+            content: `Not finished — the build would fail:\n${[...broken.map((e) => `syntax: ${e}`), ...leftovers.map((e) => `declared but never used: ${e}`)].join('\n')}\nFix these (read the lines again), then call finish again.`,
+          })
           continue
         }
+        if (broken.length) throw new HttpError(422, 'לא הצלחתי לכתוב את השינוי בלי שגיאות בקוד, נסו לנסח את הבקשה אחרת')
         const message = `Site agent: ${clip(args.commitMessage, 120) || 'change requested by the admin'}\n\nRequested in the admin's site agent: ${clip(request, 400)}`
-        const sha = await commitOnHead(changed, originals, message)
+        const sha = await commitToTestBranch(changed, originals, message)
         return { done: true, committed: true, sha, files: paths, summary: clip(args.summary, 600) || 'שיניתי את הקוד', activity }
       }
       const [result, line] = runTool(call.function?.name, args, source.files, changed, originals)
@@ -377,21 +417,69 @@ export async function codeAgentStep({ request, history, screen, route, attachmen
       messages.push({ role: 'tool', tool_call_id: call.id, content: clip(result, 40000) })
     }
   }
-  return { done: false, state: { messages, changed, originals, checked: Boolean(state?.checked) }, activity }
+  return { done: false, state: { messages, changed, originals, checks: Number(state?.checks || 0) }, activity }
 }
 
-/** Commits the agent's files on the current head, unless one of them changed since the agent read it. */
-async function commitOnHead(changed, originals, message) {
+export const testBranch = (sha) => `site-agent/${String(sha).slice(0, 12)}`
+
+/**
+ * Commits the agent's files on top of the live code, on a separate test branch (Vercel builds it).
+ * Refused if one of the files changed since the agent read it.
+ */
+async function commitToTestBranch(changed, originals, message) {
   const source = await loadSource()
   for (const path of Object.keys(changed)) {
     if (!EDITABLE.test(path)) throw new HttpError(400, 'קובץ שאסור לשנות')
     if ((source.files.get(path) ?? null) !== (originals[path] ?? null)) throw new HttpError(409, 'הקוד השתנה בזמן שהסוכן עבד, נסו שוב')
   }
-  return commitFiles(source.sha, Object.entries(changed).map(([path, content]) => ({ path, content })), message)
+  const sha = await createCommit(source.sha, Object.entries(changed).map(([path, content]) => ({ path, content })), message)
+  await gh(`/repos/${repo()}/git/refs`, { method: 'POST', body: { ref: `refs/heads/${testBranch(sha)}`, sha } })
+  return sha
 }
 
-/** One commit on top of the branch head (refused if the head moved meanwhile). */
-async function commitFiles(baseSha, changes, message) {
+/**
+ * A change that built on its test branch goes live: the main branch moves to it. If the live code moved
+ * meanwhile (another change), the same files are applied on top of it, unless one of them changed too.
+ */
+export async function publishCodeChange(sha) {
+  if (!/^[0-9a-f]{40}$/.test(String(sha))) throw new HttpError(400, 'מזהה שינוי לא תקין')
+  const { state } = await codeChangeStatus(sha)
+  if (state !== 'success') throw new HttpError(409, 'השינוי עוד לא עבר את הבדיקה')
+  const commit = await gh(`/repos/${repo()}/commits/${sha}`)
+  const parent = commit.parents?.[0]?.sha
+  const head = await headSha()
+  let live = sha
+  if (head === sha) live = sha
+  else if (head === parent) await gh(`/repos/${repo()}/git/refs/heads/${branch()}`, { method: 'PATCH', body: { sha, force: false } })
+  else {
+    const changes = []
+    for (const f of commit.files || []) {
+      if (!EDITABLE.test(f.filename)) throw new HttpError(400, 'השינוי נוגע בקבצים שאסור לשנות')
+      const path = encodeURIComponent(f.filename).replace(/%2F/g, '/')
+      const [atHead, atParent] = await Promise.all([gh(`/repos/${repo()}/contents/${path}?ref=${head}`).catch(() => null), gh(`/repos/${repo()}/contents/${path}?ref=${parent}`).catch(() => null)])
+      if ((atHead?.sha || null) !== (atParent?.sha || null)) throw new HttpError(409, 'בינתיים השתנה אותו חלק באתר, נסו לבקש את השינוי שוב')
+      if (f.status === 'removed') changes.push({ path: f.filename, content: null })
+      else {
+        const after = await gh(`/repos/${repo()}/contents/${path}?ref=${sha}`)
+        changes.push({ path: f.filename, content: Buffer.from(after.content, 'base64').toString('utf8') })
+      }
+    }
+    live = await commitFiles(head, changes, commit.commit?.message || 'Site agent change')
+  }
+  cache = null
+  await discardCodeChange(sha).catch(() => undefined)
+  return { sha: live }
+}
+
+/** A change that did not build (or that she cancelled before it went live): its test branch is removed. */
+export async function discardCodeChange(sha) {
+  if (!/^[0-9a-f]{40}$/.test(String(sha))) throw new HttpError(400, 'מזהה שינוי לא תקין')
+  // Best effort: a branch that is already gone is fine.
+  await gh(`/repos/${repo()}/git/refs/heads/${testBranch(sha)}`, { method: 'DELETE' }).catch(() => undefined)
+  return { ok: true }
+}
+
+async function createCommit(baseSha, changes, message) {
   const base = await gh(`/repos/${repo()}/git/commits/${baseSha}`)
   const tree = await gh(`/repos/${repo()}/git/trees`, {
     method: 'POST',
@@ -403,9 +491,15 @@ async function commitFiles(baseSha, changes, message) {
     },
   })
   const commit = await gh(`/repos/${repo()}/git/commits`, { method: 'POST', body: { message, tree: tree.sha, parents: [baseSha] } })
-  await gh(`/repos/${repo()}/git/refs/heads/${branch()}`, { method: 'PATCH', body: { sha: commit.sha, force: false } })
-  cache = null
   return commit.sha
+}
+
+/** One commit on top of the live code (refused if it moved meanwhile). */
+async function commitFiles(baseSha, changes, message) {
+  const sha = await createCommit(baseSha, changes, message)
+  await gh(`/repos/${repo()}/git/refs/heads/${branch()}`, { method: 'PATCH', body: { sha, force: false } })
+  cache = null
+  return sha
 }
 
 /** Build state of a change on Vercel: pending, success or failure. */
@@ -413,8 +507,28 @@ export async function codeChangeStatus(sha) {
   if (!/^[0-9a-f]{40}$/.test(String(sha))) throw new HttpError(400, 'מזהה שינוי לא תקין')
   const status = await gh(`/repos/${repo()}/commits/${sha}/status`)
   const vercel = (status.statuses || []).find((s) => /vercel/i.test(s.context))
-  const state = vercel?.state || 'pending'
-  return { state: state === 'success' ? 'success' : state === 'failure' || state === 'error' ? 'failure' : 'pending' }
+  const raw = vercel?.state || 'pending'
+  const state = raw === 'success' ? 'success' : raw === 'failure' || raw === 'error' ? 'failure' : 'pending'
+  return state === 'failure' ? { state, errors: await buildErrors(vercel?.target_url) } : { state }
+}
+
+/** The build's error lines from Vercel (needs VERCEL_TOKEN), so the agent can fix its own mistake. */
+async function buildErrors(targetUrl) {
+  const token = process.env.VERCEL_TOKEN
+  const id = /\/([A-Za-z0-9]{20,})\/?$/.exec(String(targetUrl || ''))?.[1]
+  if (!token || !id) return []
+  try {
+    const team = process.env.VERCEL_TEAM_ID ? `?teamId=${process.env.VERCEL_TEAM_ID}` : ''
+    const res = await fetch(`https://api.vercel.com/v3/deployments/dpl_${id}/events${team}${team ? '&' : '?'}limit=-1`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000) })
+    if (!res.ok) return []
+    const events = await res.json()
+    return (Array.isArray(events) ? events : [])
+      .map((e) => String(e?.payload?.text ?? e?.text ?? ''))
+      .filter((t) => /error|failed|TS\d{4}/i.test(t) && !/npm (warn|notice)/i.test(t))
+      .slice(0, 20)
+  } catch {
+    return []
+  }
 }
 
 /** Undo: puts back the files exactly as they were before that change. */

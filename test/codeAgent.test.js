@@ -54,6 +54,7 @@ test('code agent: searches, reads, edits and commits the real file, like a devel
   ]
   const seen = []
   let committedTree = null
+  let createdRef = null
   const realFetch = globalThis.fetch
   globalThis.fetch = async (url, init = {}) => {
     const u = String(url)
@@ -72,7 +73,11 @@ test('code agent: searches, reads, edits and commits the real file, like a devel
       return new Response(JSON.stringify({ sha: 'n'.repeat(40) }))
     }
     if (u.endsWith('/git/commits')) return new Response(JSON.stringify({ sha: 'c'.repeat(40) }))
-    if (u.includes('/git/refs/heads/main')) return new Response(JSON.stringify({}))
+    if (u.endsWith('/git/refs') && init.method === 'POST') {
+      createdRef = JSON.parse(init.body)
+      return new Response(JSON.stringify({}))
+    }
+    if (u.includes('/git/refs/heads/main')) throw new Error('the live branch must not move before the test build passed')
     throw new Error(`unexpected ${u}`)
   }
   try {
@@ -86,6 +91,7 @@ test('code agent: searches, reads, edits and commits the real file, like a devel
     assert.equal(committedTree.tree[0].path, 'src/pages/GiftVoucherPage.tsx')
     assert.ok(!committedTree.tree[0].content.includes('mask-image'))
     assert.deepEqual(r.activity.slice(0, 2), ['מחפש בקוד: gift-card', 'קורא את GiftVoucherPage.tsx'])
+    assert.deepEqual(createdRef, { ref: `refs/heads/site-agent/${'c'.repeat(12)}`, sha: 'c'.repeat(40) })
   } finally {
     globalThis.fetch = realFetch
     delete process.env.OPENAI_API_KEY
@@ -127,4 +133,70 @@ test('code agent: leftovers that would break the build are caught before saving'
   const page = "import { useState, type FC } from 'react'\nimport Foo from './y'\nfunction scrollToSection(id: string) { return id }\nconst ROLES = ['a']\nexport default function P() { const [a] = useState(0); const f: FC | null = null; return [...ROLES, a, f] }"
   assert.deepEqual(unusedNames('src/pages/LandingPage.tsx', page), ['src/pages/LandingPage.tsx: Foo', 'src/pages/LandingPage.tsx: scrollToSection'])
   assert.deepEqual(unusedNames('src/index.css', 'a{}'), [])
+})
+
+test('code agent: a pasted text that breaks the code syntax is caught before saving', async () => {
+  const { syntaxProblems } = await import('../src/lib/codeAgent.js')
+  const broken = "export const STORE: Record<string, string> = {\n  'part-15': `a ` text with ` backticks`,\n}"
+  assert.ok(syntaxProblems('src/data/store.ts', broken).length > 0)
+  assert.deepEqual(syntaxProblems('src/pages/Ok.tsx', 'export const A = () => <div className="x">שלום</div>'), [])
+})
+
+test('code agent: a change goes live only after its test build passed; a moved live code gets the same files on top', async () => {
+  process.env.GITHUB_TOKEN = 'gh-test'
+  const sha = 'a'.repeat(40)
+  const calls = []
+  let status = 'pending'
+  let head = 'p'.repeat(40)
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url)
+    calls.push(`${init.method} ${u.replace('https://api.github.com/repos/chay0354/design-front', '')}`)
+    if (u.endsWith(`/commits/${sha}/status`)) return new Response(JSON.stringify({ statuses: [{ context: 'Vercel', state: status }] }))
+    if (u.endsWith(`/commits/${sha}`)) return new Response(JSON.stringify({ parents: [{ sha: 'p'.repeat(40) }], files: [{ filename: 'src/pages/A.tsx', status: 'modified' }], commit: { message: 'Site agent: x' } }))
+    if (u.includes('/git/ref/heads/main')) return new Response(JSON.stringify({ object: { sha: head } }))
+    if (u.includes('/contents/src/pages/A.tsx?ref=' + sha)) return new Response(JSON.stringify({ sha: 'new', content: Buffer.from('after').toString('base64') }))
+    if (u.includes('/contents/src/pages/A.tsx')) return new Response(JSON.stringify({ sha: 'same' }))
+    if (u.includes('/git/commits/') && init.method === 'GET') return new Response(JSON.stringify({ tree: { sha: 't'.repeat(40) } }))
+    if (u.endsWith('/git/trees')) return new Response(JSON.stringify({ sha: 'n'.repeat(40) }))
+    if (u.endsWith('/git/commits')) return new Response(JSON.stringify({ sha: 'm'.repeat(40) }))
+    return new Response(JSON.stringify({}))
+  }
+  try {
+    const { publishCodeChange } = await import(`../src/lib/codeAgent.js?publish=${Date.now()}`)
+    await assert.rejects(publishCodeChange(sha), /עוד לא עבר/)
+    status = 'success'
+    // The live code did not move: main simply moves to the tested change.
+    assert.deepEqual(await publishCodeChange(sha), { sha })
+    assert.ok(calls.some((c) => c === 'PATCH https://api.github.com/repos/chay0354/design-front/git/refs/heads/main' || c.endsWith('PATCH /git/refs/heads/main')))
+    assert.ok(calls.some((c) => c.startsWith('DELETE') && c.includes('/git/refs/heads/site-agent/aaaaaaaaaaaa')))
+    // The live code moved meanwhile (other files): the same files are applied on top of it.
+    head = 'h'.repeat(40)
+    assert.deepEqual(await publishCodeChange(sha), { sha: 'm'.repeat(40) })
+  } finally {
+    globalThis.fetch = realFetch
+    delete process.env.GITHUB_TOKEN
+  }
+})
+
+test('site agent: a brief part is saved as a note, not as code', async () => {
+  process.env.OPENAI_API_KEY = 'sk-test'
+  const realFetch = globalThis.fetch
+  let prompt = ''
+  globalThis.fetch = async (_u, init) => {
+    prompt = JSON.stringify(JSON.parse(init.body).messages)
+    return new Response(JSON.stringify({ choices: [{ message: { content: '{"note":{"title":"בריף דף הבית — חלק 4 מתוך 15"},"needsCode":true,"summary":"שמרתי את חלק 4 מתוך 15."}' } }] }))
+  }
+  try {
+    const { suggestStyleChange } = await import('../src/lib/aiStyle.js')
+    const r = await suggestStyleChange({ request: 'חלק 4 מתוך 15 — שמור', notes: [{ title: 'בריף — חלק 3 מתוך 15', text: '...' }], pages: [{ path: '/', label: 'בית', texts: [], images: [], visible: ['שלום'] }] })
+    assert.deepEqual(r.note, { title: 'בריף דף הבית — חלק 4 מתוך 15' })
+    assert.equal(r.needsCode, undefined)
+    assert.match(prompt, /SAVED NOTES so far: \\"בריף — חלק 3 מתוך 15\\"/)
+  } finally {
+    globalThis.fetch = realFetch
+    delete process.env.OPENAI_API_KEY
+  }
+  const { describeNotes } = await import('../src/lib/codeAgent.js')
+  assert.match(describeNotes([{ title: 'בריף', text: 'מקטע 1: כותרת' }]), /SAVED NOTES[\s\S]*--- בריף ---\nמקטע 1: כותרת/)
 })

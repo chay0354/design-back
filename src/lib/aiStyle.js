@@ -56,7 +56,7 @@ ${imageList.map((t) => `- ${t.key}: ${t.src} — ${t.alt}`).join('\n') || '(none
 `
 
 /** The one-box agent in the admin: it acts on her words at once (every change can be undone). */
-function wholeSitePrompt({ sitePages, files, footer, publishedCss, turns, ask }) {
+function wholeSitePrompt({ sitePages, files, uploads = [], footer, publishedCss, turns, ask }) {
   return `${SITE_GUIDE}
 
 You are the editing agent of the "Petite Dreams" website. The site owner (a designer, not a developer) writes in Hebrew what she wants changed, from the admin panel. Your job is to MAKE the change, right now.
@@ -92,7 +92,11 @@ ${pg.images.map((t) => `- ${t.key}: ${t.src} — ${t.alt}`).join('\n') || '(none
 FOOTER JSON:
 ${clip(footer, 3000) || '(default)'}
 
-${files.length ? `ATTACHED PICTURES:\n${files.map((f) => `- picture ${f.n}${f.name ? ` (${f.name})` : ''}: ${f.url}`).join('\n')}\n` : ''}
+${files.length ? `ATTACHED PICTURES:\n${files.map((f) => `- picture ${f.n}${f.name ? ` (${f.name})` : ''}: ${f.url}`).join('\n')}\n` : ''}${
+    uploads.length
+      ? `UPLOADED VIDEOS AND FILES (${uploads.some((u) => u.now) ? 'the first ones are attached to this request; ' : ''}the rest are from her uploads library):\n${uploads.map((u) => `- ${u.kind}${u.name ? ` "${u.name}"` : ''}${u.now ? ' (attached now)' : ''}: ${u.url}`).join('\n')}\nPutting a video or a file (PDF) on the site, or a picture where there is no IMAGES slot for it, is a code change: set "needsCode": true — the developer agent receives these files.\n`
+      : ''
+  }
 Design changes already live:
 ${clip(publishedCss, 4000) || '(none)'}
 
@@ -132,6 +136,15 @@ function cleanImageList(list) {
     .filter((t) => /^[\w.-]+$/.test(t.key))
 }
 /** Pictures she attached in the chat: uploaded already (url) and sent small (dataUrl) so the AI can see them. */
+/** Videos and files she uploaded (not looked at by the AI; placed on the site by the code agent). */
+function cleanUploads(list, media) {
+  const ok = (a) => /^https:\/\/\S+$/.test(String(a?.url || '').trim())
+  const kindOf = (a) => (a?.kind === 'video' || a?.kind === 'file' || a?.kind === 'image' ? a.kind : 'file')
+  const now = (Array.isArray(list) ? list : []).slice(0, MAX_ATTACHMENTS).filter((a) => ok(a) && kindOf(a) !== 'image').map((a) => ({ url: String(a.url).trim(), name: clip(a?.name, 80), kind: kindOf(a), now: true }))
+  const earlier = (Array.isArray(media) ? media : []).filter(ok).slice(-30).map((a) => ({ url: String(a.url).trim(), name: clip(a?.name, 80), kind: kindOf(a), now: false }))
+  return [...now, ...earlier.filter((m) => !now.some((a) => a.url === m.url))]
+}
+
 function cleanAttachments(list) {
   return (Array.isArray(list) ? list : [])
     .slice(0, MAX_ATTACHMENTS)
@@ -147,11 +160,12 @@ function cleanAttachments(list) {
  * The site agent: one request in plain Hebrew → design (CSS), text and image changes for the live site,
  * all previewed in her browser and published together only when she approves.
  */
-export async function suggestStyleChange({ request, path, viewport, outline, focus, history, draftCss, publishedCss, texts, images, draftTexts, footer, attachments, pages }) {
+export async function suggestStyleChange({ request, path, viewport, outline, focus, history, draftCss, publishedCss, texts, images, draftTexts, footer, attachments, media, pages }) {
   if (!geminiConfigured()) throw new HttpError(503, 'מפתח ה-AI לא מוגדר בשרת')
   const ask = clip(request, 1500).trim()
   const files = cleanAttachments(attachments)
-  if (!ask && !files.length) throw new HttpError(400, 'כתבו מה לשנות')
+  const uploads = cleanUploads(attachments, media)
+  if (!ask && !files.length && !uploads.some((u) => u.now)) throw new HttpError(400, 'כתבו מה לשנות')
   // Whole-site mode: every page's texts, images and outline, from the admin tab's one text box.
   const sitePages = (Array.isArray(pages) ? pages : []).slice(0, 15).map((pg) => ({
     path: clip(pg?.path, 120),
@@ -170,7 +184,7 @@ export async function suggestStyleChange({ request, path, viewport, outline, foc
     .map((t) => `${t.role === 'assistant' ? 'Agent' : 'Admin'}: ${clip(t.text, 600)}`)
     .join('\n')
   const prompt = wholeSite
-    ? wholeSitePrompt({ sitePages, files, footer, publishedCss, turns, ask })
+    ? wholeSitePrompt({ sitePages, files, uploads, footer, publishedCss, turns, ask })
     : `${SITE_GUIDE}
 
 You are the site agent of "Petite Dreams". The admin (the designer who owns the site, not a developer) asks for changes on the live site, in Hebrew. You can change three things, and you do exactly what she asked, nothing more:

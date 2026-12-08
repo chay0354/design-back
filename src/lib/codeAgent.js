@@ -270,18 +270,36 @@ export function runTool(name, args, files, changed, originals = {}) {
   return [`unknown tool ${name}`, '']
 }
 
+const KIND = { image: 'picture', video: 'video', file: 'file' }
+/** Files she uploaded (now, and earlier in her uploads library), with how to put each kind on the site. */
+export function describeUploads(attachments, media) {
+  const ok = (a) => /^https:\/\/\S+$/.test(String(a?.url || '')) && !/["'<>\s]/.test(String(a.url))
+  const kind = (a) => (KIND[a?.kind] ? a.kind : /\.(mp4|webm|mov)(\?|$)/i.test(String(a?.url)) ? 'video' : /\.pdf(\?|$)/i.test(String(a?.url)) ? 'file' : 'image')
+  const now = (Array.isArray(attachments) ? attachments : []).filter(ok).slice(0, 4)
+  const earlier = (Array.isArray(media) ? media : []).filter(ok).filter((m) => !now.some((a) => a.url === m.url)).slice(-30)
+  if (!now.length && !earlier.length) return ''
+  const line = (a, i) => `- ${KIND[kind(a)]} ${i + 1}${a.name ? ` "${clip(a.name, 80)}"` : ''}: ${a.url}`
+  return [
+    now.length ? `Files she attached to this request (already uploaded and public; use the exact url):\n${now.map(line).join('\n')}` : '',
+    earlier.length ? `Files she uploaded earlier (her uploads library, newest last; she may refer to one by name or as "the video I uploaded"):\n${earlier.map(line).join('\n')}` : '',
+    `To show a video use <video src="url" controls playsInline preload="metadata" className="..."> (for a background or decorative video: autoPlay muted loop playsInline, no controls). Give it the site's look (w-full, rounded corners only if the design uses them, a fitting max width) and an aria-label in Hebrew. A PDF: a link or button (target="_blank" rel="noopener noreferrer"). A picture: <img> with a Hebrew alt.`,
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+}
+
 /**
  * One round of the code agent (fits within the server's time limit). The conversation state goes back
  * to the browser and returns with the next round, until the agent finishes and the change is committed.
  */
-export async function codeAgentStep({ request, history, screen, route, attachments, state }) {
+export async function codeAgentStep({ request, history, screen, route, attachments, media, state }) {
   const deadline = Date.now() + 95000
   const source = await loadSource()
   let { messages, changed = {}, originals = {} } = state && Array.isArray(state.messages) ? state : {}
   if (!messages) {
     const ask = clip(request, 2000).trim()
     if (!ask) throw new HttpError(400, 'כתבו מה לשנות')
-    const pictures = (Array.isArray(attachments) ? attachments : []).filter((a) => /^https:\/\/\S+$/.test(String(a?.url || ''))).slice(0, 4)
+    const uploads = describeUploads(attachments, media)
     messages = [
       { role: 'system', content: SYSTEM },
       {
@@ -289,7 +307,7 @@ export async function codeAgentStep({ request, history, screen, route, attachmen
         content: [
           route ? `She is on: ${clip(route, 120)}` : '',
           Array.isArray(screen) && screen.length ? `Texts on her screen: ${screen.slice(0, 60).map((t) => clip(t, 120)).join(' | ')}` : '',
-          pictures.length ? `Pictures she attached (uploaded; use the url if a picture should appear on the site):\n${pictures.map((p, i) => `- picture ${i + 1}: ${p.url}`).join('\n')}` : '',
+          uploads,
           Array.isArray(history) && history.length ? `Conversation so far:\n${history.slice(-6).map((t) => `${t.role === 'assistant' ? 'Agent' : 'Admin'}: ${clip(t.text, 400)}`).join('\n')}` : '',
           `Her request: ${ask}`,
         ]

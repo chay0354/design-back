@@ -92,3 +92,32 @@ test('code agent: searches, reads, edits and commits the real file, like a devel
     delete process.env.GITHUB_TOKEN
   }
 })
+
+test('uploads: a video she attached reaches the site agent and the code agent with its link and how to show it', async () => {
+  const { describeUploads } = await import('../src/lib/codeAgent.js')
+  const video = 'https://x.supabase.co/storage/v1/object/public/package-images/site-media/a.mp4'
+  const text = describeUploads([{ name: 'חדר.mp4', url: video, kind: 'video' }], [{ name: 'old.pdf', url: 'https://x.supabase.co/b.pdf', kind: 'file' }, { name: 'bad', url: 'javascript:alert(1)' }])
+  assert.match(text, /video 1 "חדר\.mp4": https:\/\/x\.supabase\.co\/.*a\.mp4/)
+  assert.match(text, /earlier[\s\S]*file 1 "old\.pdf"/)
+  assert.match(text, /<video src="url" controls playsInline/)
+  assert.ok(!text.includes('javascript:'))
+  assert.equal(describeUploads([], []), '')
+
+  process.env.OPENAI_API_KEY = 'sk-test'
+  const realFetch = globalThis.fetch
+  let prompt = ''
+  globalThis.fetch = async (_url, init) => {
+    prompt = JSON.stringify(JSON.parse(init.body).messages)
+    return new Response(JSON.stringify({ choices: [{ message: { content: '{"needsCode":true,"summary":""}' } }] }))
+  }
+  try {
+    const { suggestStyleChange } = await import('../src/lib/aiStyle.js')
+    const r = await suggestStyleChange({ request: '', attachments: [{ name: 'חדר.mp4', url: video, kind: 'video' }], pages: [{ path: '/', label: 'בית', texts: [], images: [], visible: ['שלום'] }] })
+    assert.equal(r.needsCode, true)
+    assert.match(prompt, /UPLOADED VIDEOS AND FILES/)
+    assert.match(prompt, /a\.mp4/)
+  } finally {
+    globalThis.fetch = realFetch
+    delete process.env.OPENAI_API_KEY
+  }
+})

@@ -12,6 +12,7 @@ const MAX_CSS = 12000
 const SITE_GUIDE = `The site is "Petite Dreams", a Hebrew (RTL) kids'-room design service. React + Tailwind CSS v4 (utility classes such as "px-4", "text-[15px]", "sm:grid-cols-2").
 Brand: background #F8F6F2 / #F7F4EF, ink #3C3834, brown #7F5E40 (buttons, stars), soft beige #EFEAE3, borders #E4DDD4, sage lines #A9AA97, muted text #6F6A64. Fonts are already loaded; keep them unless asked.
 Breakpoints: phone < 640px, "sm" ≥ 640px, "md" ≥ 768px, "lg" ≥ 1024px. Use @media (max-width: 639px) for phone-only changes and @media (min-width: 640px) for desktop-only.
+Never make anything wider than the phone screen: no fixed pixel widths, no flex-wrap:nowrap rows whose items cannot shrink (give the items flex:1 1 0 and min-width:0), and scope grid/flex changes to the one section asked about (e.g. section:has([data-site-text="..."])) so they do not hit similar blocks elsewhere.
 The <html> element carries data-route with the current path (for example html[data-route="/questionnaire"]). Prefix every selector with it when the change is for this page only; use plain selectors only when she clearly wants the change on every page (for example the header or footer).
 Stable hooks: prefer data-* attributes and element structure from the outline (e.g. [data-wall-options] > *, footer, header nav). Tailwind class names can be targeted with attribute selectors such as [class~="text-[15px]"] only when nothing else fits — escape them correctly.
 Use !important on every declaration (utility classes would otherwise win).`

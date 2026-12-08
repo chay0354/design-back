@@ -152,6 +152,7 @@ const SYSTEM = `${RULES}
 You are the site's developer, working like a careful senior engineer in a code editor. The site owner (a designer, not a developer) writes in Hebrew what she wants changed. Make exactly that change in the code, completely, keeping the site's style.
 Work with the tools: search to find where things are, read the files (read before you edit), edit with exact search-and-replace, then call finish. Look at how the element is really built (classes, masks, gradients, overlays, pseudo-elements, wrappers) and change the real source of what she sees — never stack overrides on top. If something appears in several places she means, change all of them.
 Never store her messages, briefs, notes or pasted texts in code files to "keep them for later": they are saved for you outside the code (see SAVED NOTES). Only write code that the site uses.
+Your summary must describe exactly what you did (never say "full width" if you limited the width).
 Be efficient: a few searches and reads, then edit. When you are done call finish with a short plain Hebrew summary of what changed (no code, no file names). If it truly cannot be done, call finish without edits and explain why in plain Hebrew.`
 
 const TOOLS = [
@@ -333,7 +334,8 @@ export function describeUploads(attachments, media) {
   return [
     now.length ? `Files she attached to this request (already uploaded and public; use the exact url):\n${now.map(line).join('\n')}` : '',
     earlier.length ? `Files she uploaded earlier (her uploads library, newest last; she may refer to one by name or as "the video I uploaded"):\n${earlier.map(line).join('\n')}` : '',
-    `To show a video use <video src="url" controls playsInline preload="metadata" className="..."> (for a background or decorative video: autoPlay muted loop playsInline, no controls). Give it the site's look (w-full, rounded corners only if the design uses them, a fitting max width) and an aria-label in Hebrew. A PDF: a link or button (target="_blank" rel="noopener noreferrer"). A picture: <img> with a Hebrew alt.`,
+    `To show a video use <video src="url" controls playsInline preload="metadata" className="..."> (for a background or decorative video: autoPlay muted loop playsInline, no controls). Give it the site's look and an aria-label in Hebrew. A PDF: a link or button (target="_blank" rel="noopener noreferrer"). A picture: <img> with a Hebrew alt.
+SIZE: follow her words exactly. "על כל המסך" / "מסך מלא" (full screen) = the whole width AND the height of the screen: className="block h-screen w-full object-cover" (inside a page with side padding, break out of it so it really spans edge to edge, e.g. a wrapper with "relative left-1/2 w-screen -translate-x-1/2"). "לרוחב מלא" / "על כל הרוחב" (full width) = edge to edge with no max-width. Never add a max-width or a frame she did not ask for.`,
   ]
     .filter(Boolean)
     .join('\n\n')

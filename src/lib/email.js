@@ -253,7 +253,8 @@ function themeLine(item) {
 
 function packageCard(item, orderNumber) {
   const snapshot = item.package_snapshot || {}
-  const image = absoluteImage(snapshot.heroImage || (snapshot.galleryImages || []).find(Boolean))
+  // The package's design media can be a video, which an email cannot show: use the first picture.
+  const image = absoluteImage([snapshot.heroImage, ...(snapshot.galleryImages || [])].find((u) => u && !/\.(mp4|m4v|mov|webm|3gp|ogv)(?:[?#].*)?$/i.test(String(u).trim())))
   const names = namesList(item.children)
   return `<tr><td style="padding:0 0 18px;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#FFFFFF" style="background:#FFFFFF;">

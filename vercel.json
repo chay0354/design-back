@@ -1,11 +1,25 @@
 {
   "buildCommand": "npm run build",
   "installCommand": "npm install",
-  "rewrites": [{ "source": "/(.*)", "destination": "/api" }],
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "/api"
+    }
+  ],
   "functions": {
     "api/index.js": {
       "maxDuration": 120
     }
   },
-  "crons": [{ "path": "/api/cron/link-check", "schedule": "0 5 * * *" }]
+  "crons": [
+    {
+      "path": "/api/cron/link-check",
+      "schedule": "0 5 * * *"
+    },
+    {
+      "path": "/api/cron/magazine",
+      "schedule": "0 6 * * *"
+    }
+  ]
 }

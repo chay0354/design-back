@@ -19,6 +19,11 @@ import {
 import { getSetting } from '../lib/settings.js'
 const router = Router()
 
+router.get('/magazine/subscription',requireUser,route(async(req,res)=>{const row=unwrap(await getAdmin().from('magazine_subscriptions').select('subscribed').eq('user_id',req.user.id).maybeSingle());res.json({subscribed:row?.subscribed===true})}))
+router.put('/magazine/subscription',requireUser,route(async(req,res)=>{if(typeof req.body?.subscribed!=='boolean')throw new HttpError(400,'Invalid subscription');const db=getAdmin();if(req.body.subscribed&&!req.user.isAdmin){const profile=unwrap(await db.from('petite_profiles').select('purchased_packages').eq('id',req.user.id).maybeSingle());if(!profile?.purchased_packages?.length)throw new HttpError(403,'Members only')}unwrap(await db.from('magazine_subscriptions').upsert({user_id:req.user.id,subscribed:req.body.subscribed,updated_at:new Date().toISOString()},{onConflict:'user_id'}));res.json({subscribed:req.body.subscribed})}))
+router.get('/magazine/unsubscribe',route(async(req,res)=>{const token=String(req.query.token||'');if(!/^[0-9a-f-]{36}$/i.test(token))throw new HttpError(400,'Invalid token');res.type('html').send('<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><title>Petite Dreams</title><form method="post" action="?token='+token+'"><button type="submit">אישור הסרה מהניוזלטר</button></form></html>')}))
+router.post('/magazine/unsubscribe',route(async(req,res)=>{const token=String(req.query.token||'');if(!/^[0-9a-f-]{36}$/i.test(token))throw new HttpError(400,'Invalid token');unwrap(await getAdmin().from('magazine_subscriptions').update({subscribed:false,updated_at:new Date().toISOString()}).eq('unsubscribe_token',token));res.type('html').send('<html lang="he" dir="rtl"><meta charset="utf-8">ההסרה מהניוזלטר בוצעה.</html>')}))
+
 router.get('/magazine', requireUser, route(async (req,res)=>{
   const db=getAdmin()
   const profile=unwrap(await db.from('petite_profiles').select('children,purchased_packages').eq('id',req.user.id).maybeSingle())

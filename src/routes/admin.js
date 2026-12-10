@@ -631,6 +631,7 @@ router.get(
       giftVoucherEmail: await getSetting('gift_voucher_email'),
       guideVideos: await getSetting('guide_videos'),
       applicationGuides: await getSetting('application_guides'),
+      magazineArticles: (await getSetting('magazine_articles')) || [],
       packageMapping: await getSetting('package_mapping'),
       themeColorScales: await getSetting('theme_color_scales'),
       linkAlerts: await getSetting('link_alerts'),
@@ -690,8 +691,31 @@ router.put(
         subtitle: requireString(guide?.subtitle, 'subtitle', { max: 200, optional: true }),
         summary: requireString(guide?.summary, 'summary', { max: 400, optional: true }),
         body: requireString(guide?.body, 'body', { max: 20000, optional: true }),
+        image: requireString(guide?.image, 'image', { max: 1000, optional: true }),
+        packageIds: Array.isArray(guide?.packageIds) ? guide.packageIds.filter(x=>typeof x==='string').slice(0,100) : [],
+        walls: Array.isArray(guide?.walls) ? guide.walls.filter(x=>['paint','covering'].includes(x)) : [],
+        minAge: Number.isFinite(guide?.minAge) ? Math.max(0,Math.min(18,guide.minAge)) : null,
+        maxAge: Number.isFinite(guide?.maxAge) ? Math.max(0,Math.min(18,guide.maxAge)) : null,
+
       }))
       await setSetting('application_guides', guides)
+    }
+    if (body.magazineArticles !== undefined) {
+      if (!Array.isArray(body.magazineArticles) || body.magazineArticles.length > 500) throw new HttpError(400,'Invalid magazine articles')
+      const ids = new Set()
+      const articles = body.magazineArticles.map(a=>{
+        const id=requireString(a?.id,'id',{max:80})
+        if(ids.has(id)) throw new HttpError(400,'Duplicate article id')
+        ids.add(id)
+        const category=requireString(a?.category,'category',{max:40})
+        if(!['THE DESIGN EDIT','SEASONAL EDIT','STUDIO PICKS','STUDIO NOTES'].includes(category)) throw new HttpError(400,'Invalid category')
+        const status=requireString(a?.status,'status',{max:20})
+        if(!['draft','scheduled','published'].includes(status)) throw new HttpError(400,'Invalid status')
+        const date=a?.publishAt ? new Date(a.publishAt) : null
+        if((status!=='draft'&&!date)||(date&&Number.isNaN(date.getTime()))) throw new HttpError(400,'Invalid publication date')
+        return {id,category,status,publishAt:date?.toISOString()||null,title:requireString(a?.title,'title',{max:180}),subtitle:requireString(a?.subtitle,'subtitle',{max:500,optional:true}),image:requireString(a?.image,'image',{max:1000,optional:true}),body:requireString(a?.body,'body',{max:20000,optional:true}),minAge:Number.isFinite(a?.minAge)?a.minAge:null,maxAge:Number.isFinite(a?.maxAge)?a.maxAge:null,newsletter:a?.newsletter===true}
+      })
+      await setSetting('magazine_articles',articles)
     }
     if (body.linkAlerts !== undefined) {
       await setSetting('link_alerts', { email: body.linkAlerts?.email !== false })

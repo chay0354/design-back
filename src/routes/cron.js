@@ -2,7 +2,8 @@ import { Router } from 'express'
 import { route } from '../lib/http.js'
 import { checkWatchedProducts, lastFinishedRun, processRun, sendLinkReport, startRun, RUN_INTERVAL_DAYS } from '../lib/linkCheck.js'
 import { getAdmin, unwrap } from '../lib/supabaseAdmin.js'
-import { siteUrl } from '../lib/email.js'
+import { getSetting } from '../lib/settings.js'
+import { sendEmail, escapeHtml, publicApiUrl, emailConfigured, siteUrl } from '../lib/email.js'
 
 const router = Router()
 
@@ -59,4 +60,32 @@ router.get(
   }),
 )
 
+router.get('/magazine',route(async(req,res)=>{
+  if(!authorized(req)){res.status(401).json({error:'Unauthorized'});return}
+  if(!emailConfigured()){res.json({skipped:'email not configured'});return}
+  const db=getAdmin()
+  const articles=((await getSetting('magazine_articles'))||[]).filter(a=>a.newsletter&&a.status!=='draft'&&a.publishAt&&Date.parse(a.publishAt)<=Date.now())
+  const subscriptions=unwrap(await db.from('magazine_subscriptions').select('user_id,unsubscribe_token').eq('subscribed',true).limit(1000))
+  let sent=0,failed=0
+  for(const sub of subscriptions){
+    if(sent+failed>=30)break
+    const profile=unwrap(await db.from('petite_profiles').select('email,children,purchased_packages').eq('id',sub.user_id).maybeSingle())
+    if(!profile?.email||!profile.purchased_packages?.length)continue
+    const ages=(profile.children||[]).flatMap(c=>c.roomChildren?.length?c.roomChildren.map(k=>k.age):[c.age]).filter(Number.isFinite)
+    for(const a of articles){
+      if(sent+failed>=30)break
+      if((a.minAge!=null||a.maxAge!=null)&&!ages.some(age=>(a.minAge==null||age>=a.minAge)&&(a.maxAge==null||age<=a.maxAge)))continue
+      const claim=await db.from('magazine_deliveries').insert({article_id:a.id,user_id:sub.user_id})
+      if(claim.error?.code==='23505')continue
+      if(claim.error)throw claim.error
+      try{
+        const result=await sendEmail({to:profile.email,subject:a.title,html:'<div dir="rtl"><h2>'+escapeHtml(a.title)+'</h2><p>'+escapeHtml(a.subtitle)+'</p><a href="'+siteUrl()+'/account?article='+encodeURIComponent(a.id)+'">לקריאת הכתבה</a><p><a href="'+publicApiUrl()+'/rooms/magazine/unsubscribe?token='+sub.unsubscribe_token+'">הסרה מהניוזלטר</a></p></div>',idempotencyKey:'magazine-'+a.id+'-'+sub.user_id})
+        if(!result.sent)throw new Error(result.reason)
+        unwrap(await db.from('magazine_deliveries').update({sent_at:new Date().toISOString()}).eq('article_id',a.id).eq('user_id',sub.user_id))
+        sent++
+      }catch(error){failed++;console.error('Magazine delivery failed',error?.message);await db.from('magazine_deliveries').delete().eq('article_id',a.id).eq('user_id',sub.user_id)}
+    }
+  }
+  res.json({sent,failed})
+}))
 export default router

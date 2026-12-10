@@ -16,7 +16,19 @@ import {
   resolvePackageImageUrl,
 } from '../lib/roomVisualizer.js'
 
+import { getSetting } from '../lib/settings.js'
 const router = Router()
+
+router.get('/magazine', requireUser, route(async (req,res)=>{
+  const db=getAdmin()
+  const profile=unwrap(await db.from('petite_profiles').select('children,purchased_packages').eq('id',req.user.id).maybeSingle())
+  if(!req.user.isAdmin&&!profile?.purchased_packages?.length) throw new HttpError(403,'Members only')
+  const ages=(profile?.children||[]).flatMap(c=>c.roomChildren?.length?c.roomChildren.map(k=>k.age):[c.age]).filter(Number.isFinite)
+  const articles=(await getSetting('magazine_articles'))||[]
+  const now=Date.now()
+  const published=articles.filter(a=>a.status!=='draft'&&a.publishAt&&new Date(a.publishAt).getTime()<=now&&(a.minAge==null&&a.maxAge==null||ages.some(age=>(a.minAge==null||age>=a.minAge)&&(a.maxAge==null||age<=a.maxAge)))).sort((a,b)=>Date.parse(b.publishAt)-Date.parse(a.publishAt))
+  res.json({articles:published})
+}))
 
 const VISUALIZATION_BUCKET = 'room-visualizations'
 const SIGNED_URL_SECONDS = 60 * 60 * 24 * 7

@@ -1,0 +1,60 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readBuilder, writeBuilder } from '../src/lib/designBuilder.js'
+
+function store() {
+  let row
+  return {
+    from(name) {
+      assert.equal(name, 'app_settings')
+      let mode, next, expected
+      return {
+        select() {
+          return this
+        },
+        insert(v) {
+          mode = 'insert'
+          next = v
+          return this
+        },
+        update(v) {
+          mode = 'update'
+          next = v
+          return this
+        },
+        eq(k, v) {
+          if (k === 'key') assert.equal(v, 'studio_builder_v1')
+          else {
+            assert.equal(k, 'value->>revision')
+            expected = v
+          }
+          return this
+        },
+        maybeSingle() {
+          if (mode === 'insert' && row) return { error: { code: '23505' } }
+          if (mode === 'update' && row?.value.revision !== expected) return { data: null }
+          if (mode) row = next
+          return { data: row }
+        },
+      }
+    },
+  }
+}
+const workspace = { version: 1, boards: [{ id: 'a', name: 'room', pieces: [], options: [], assets: [] }], reviews: {} }
+test('first save, revision race, recovery and stale phone', async () => {
+  const db = store()
+  assert.equal((await readBuilder(db)).workspace, null)
+  const first = await writeBuilder(db, { revision: '', workspace })
+  await assert.rejects(writeBuilder(db, { revision: '', workspace }), { status: 409 })
+  const second = await writeBuilder(db, { ...first, workspace })
+  await assert.rejects(writeBuilder(db, { ...first, workspace }), { status: 409 })
+  assert.deepEqual(await readBuilder(db), { ...second, workspace })
+})
+test('reject malformed boards and oversized documents', async () => {
+  for (const boards of [[], [null], [{ id: 'b' }]])
+    await assert.rejects(writeBuilder(store(), { revision: '', workspace: { ...workspace, boards } }), { status: 400 })
+  await assert.rejects(
+    writeBuilder(store(), { revision: '', workspace: { ...workspace, notes: 'x'.repeat(1800001) } }),
+    { status: 413 },
+  )
+})

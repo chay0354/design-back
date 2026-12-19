@@ -1,3 +1,5 @@
+import { scout } from '../lib/studioScout.js'
+import { readBuilder, writeBuilder } from '../lib/designBuilder.js'
 import { addStudioItem, deleteFolder, deleteStudioItem, importRaindropCsv, saveFolder, studioState, updateStudioItem } from '../lib/studio.js'
 import { purchaseCounts } from '../lib/purchases.js'
 import { DEFAULT_PROMPTS, generateDesignVariant, getAiSettings, saveAiSettings } from '../lib/aiDesign.js'
@@ -114,6 +116,13 @@ function cleanPackageMapping(value) {
 
 const router = Router()
 router.use(requireAdmin)
+router.post('/studio/scout', route(async (req, res) => { res.json(await scout(req.body)) }))
+router.get("/studio/builder", route(async (_req, res) => {
+  res.set("Cache-Control", "no-store").json(await readBuilder(getAdmin()))
+}))
+router.put("/studio/builder", route(async (req, res) => {
+  res.json(await writeBuilder(getAdmin(), req.body))
+}))
 
 const round2 = (v) => Math.round(v * 100) / 100
 const referralUrl = (slug) => `${siteUrl()}/?ref=${encodeURIComponent(slug)}`

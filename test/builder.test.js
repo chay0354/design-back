@@ -58,3 +58,12 @@ test('reject malformed boards and oversized documents', async () => {
     { status: 413 },
   )
 })
+
+import { studioPreferences } from '../src/lib/designBuilder.js'
+test('studio preferences use only allowed destinations and valid measurements', () => {
+  const defaults = { landing:'board',width:350,suppliers:'IKEA',minRating:4.5 }
+  assert.deepEqual(studioPreferences({...defaults,admin:true}),defaults)
+  for (const patch of [{landing:'https://example.com'},{width:-1},{minRating:6},{suppliers:null}]) {
+    assert.throws(()=>studioPreferences({...defaults,...patch}),{status:400})
+  }
+})

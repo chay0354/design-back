@@ -1,5 +1,5 @@
 import { scout } from '../lib/studioScout.js'
-import { readBuilder, writeBuilder } from '../lib/designBuilder.js'
+import { readBuilder, writeBuilder, studioPreferences } from '../lib/designBuilder.js'
 import { addStudioItem, deleteFolder, deleteStudioItem, importRaindropCsv, saveFolder, studioState, updateStudioItem } from '../lib/studio.js'
 import { purchaseCounts } from '../lib/purchases.js'
 import { DEFAULT_PROMPTS, generateDesignVariant, getAiSettings, saveAiSettings } from '../lib/aiDesign.js'
@@ -990,9 +990,16 @@ router.post(
 router.get(
   '/studio',
   route(async (_req, res) => {
-    res.json(await studioState())
+    const [state, preferences] = await Promise.all([studioState(), getSetting('studio_preferences')])
+    res.set('Cache-Control','no-store').json({ ...state, preferences })
   }),
 )
+
+router.put('/studio/preferences', route(async (req, res) => {
+  const preferences = studioPreferences(req.body)
+  await setSetting('studio_preferences', preferences)
+  res.json({ preferences })
+}))
 
 router.post(
   '/studio/items',

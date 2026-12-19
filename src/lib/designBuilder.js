@@ -54,3 +54,14 @@ export async function writeBuilder(db, input) {
   if (!data) throw conflict()
   return { revision: value.revision }
 }
+
+export function studioPreferences(input) {
+  const { landing, width, suppliers, minRating } = input || {}
+  if (!['home','review','library','board','options','production'].includes(landing) ||
+      !Number.isInteger(width) || width < 50 || width > 3000 ||
+      typeof suppliers !== 'string' || suppliers.length > 600 ||
+      !Number.isFinite(minRating) || minRating < 0 || minRating > 5) {
+    throw new HttpError(400, 'יש לבדוק את הגדרות הסטודיו')
+  }
+  return { landing, width, suppliers: suppliers.trim(), minRating }
+}

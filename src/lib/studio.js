@@ -1,3 +1,4 @@
+import { HttpError } from './http.js'
 import crypto from 'node:crypto'
 import { getSetting, setSetting } from './settings.js'
 
@@ -12,7 +13,7 @@ import { getSetting, setSetting } from './settings.js'
 const MAX_ITEMS = 3000
 
 export async function studioState() {
-  const value = (await getSetting('studio').catch(() => null)) || {}
+  const value = (await getSetting('studio')) || {}
   return {
     items: Array.isArray(value.items) ? value.items : [],
     folders: Array.isArray(value.folders) ? value.folders : [],
@@ -20,6 +21,7 @@ export async function studioState() {
 }
 
 async function save(state) {
+  if (state.items.length > MAX_ITEMS) throw new HttpError(409, 'הספרייה מלאה. לא נשמרו מוצרים חדשים.')
   await setSetting('studio', { items: state.items.slice(0, MAX_ITEMS), folders: state.folders.slice(0, 200) })
   return state
 }

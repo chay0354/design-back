@@ -1,4 +1,5 @@
 import { recommendationReport } from '../lib/studioReport.js'
+import { withStudioUsage, studioUsageReport } from '../lib/studioUsage.js'
 import { scout } from '../lib/studioScout.js'
 import { readBuilder, writeBuilder, studioPreferences, builderHistory } from '../lib/designBuilder.js'
 import { addStudioItem, deleteFolder, deleteStudioItem, importRaindropCsv, saveFolder, studioState, updateStudioItem } from '../lib/studio.js'
@@ -121,7 +122,8 @@ router.get('/studio/scout-report',route(async(_req,res)=>{
   const [studio,builder,report]=await Promise.all([studioState(),readBuilder(getAdmin()),getSetting('studio_scout_report')])
   res.set('Cache-Control','no-store').json({report:recommendationReport(studio.items,builder.workspace?.reviews),lastBackgroundReport:report?.at||null})
 }))
-router.post('/studio/scout', route(async (req, res) => { res.json(await scout(req.body)) }))
+router.get('/studio/usage',route(async(_req,res)=>{res.set('Cache-Control','no-store').json(await studioUsageReport(getAdmin()))}))
+router.post('/studio/scout', route(async (req, res) => { res.json(await withStudioUsage(getAdmin(),req.body?.catalog?'catalog':'search',null,()=>scout(req.body))) }))
 router.get("/studio/builder", route(async (_req, res) => {
   res.set("Cache-Control", "no-store").json(await readBuilder(getAdmin()))
 }))
@@ -925,7 +927,7 @@ router.post(
     if (!['render', 'teaser'].includes(body.kind) && !body.mode) throw new HttpError(400, 'סוג לא תקין')
     const origin = req.headers.origin
     const siteOrigin = origin && isAllowedOrigin(origin) ? origin : (process.env.FRONTEND_URL || 'https://petite-dreams.com').replace(/\/$/, '')
-    const result = await generateDesignVariant(
+    const produce = () => generateDesignVariant(
       {
         kind: body.kind,
         sourceUrl: requireString(body.sourceUrl, 'sourceUrl', { max: 2000 }),
@@ -940,6 +942,10 @@ router.post(
       },
       { siteOrigin, isAllowedOrigin },
     )
+    const studio=body.refs?.studio===true||['studio-render','studio-angle','studio-teaser'].includes(body.mode)
+    const kind=body.mode==='studio-teaser'?'teaser':body.mode==='studio-angle'?'angle':body.mode==='touchup'?'touchup':'render'
+    const estimate=studio&&kind!=='teaser'?(await getAiSettings()).costPerImage:null
+    const result=studio?await withStudioUsage(getAdmin(),kind,estimate,produce):await produce()
     res.json(result)
   }),
 )

@@ -2,7 +2,10 @@ import { Router } from 'express'
 import { route } from '../lib/http.js'
 import { checkWatchedProducts, lastFinishedRun, processRun, sendLinkReport, startRun, RUN_INTERVAL_DAYS } from '../lib/linkCheck.js'
 import { getAdmin, unwrap } from '../lib/supabaseAdmin.js'
-import { getSetting } from '../lib/settings.js'
+import { getSetting, setSetting } from '../lib/settings.js'
+import { studioState } from '../lib/studio.js'
+import { readBuilder } from '../lib/designBuilder.js'
+import { recommendationReport } from '../lib/studioReport.js'
 import { sendEmail, escapeHtml, publicApiUrl, emailConfigured, siteUrl } from '../lib/email.js'
 
 const router = Router()
@@ -26,6 +29,16 @@ router.get(
       return
     }
 
+    // Local recommendations are calculated daily without a paid model or external
+    // provider request, even on days when the weekly link check is not due.
+    try{
+      const previous=await getSetting('studio_scout_report')
+      if(!previous?.at||Date.now()-Date.parse(previous.at)>22*3600000){
+        const [studio,builder]=await Promise.all([studioState(),readBuilder(getAdmin())])
+        await setSetting('studio_scout_report',recommendationReport(studio.items,builder.workspace?.reviews))
+      }
+    }catch(error){console.warn('Studio background report failed',error?.message)}
+    if(process.env.LINK_MONITOR_DISABLED==='true'){res.json({skipped:'link monitor disabled'});return}
     const active = unwrap(
       await getAdmin().from('link_check_runs').select('*').is('finished_at', null).limit(1).maybeSingle(),
     )
@@ -62,6 +75,7 @@ router.get(
 
 router.get('/magazine',route(async(req,res)=>{
   if(!authorized(req)){res.status(401).json({error:'Unauthorized'});return}
+  if(process.env.MAGAZINE_CRON_DISABLED==='true'){res.json({skipped:'newsletter disabled'});return}
   if(!emailConfigured()){res.json({skipped:'email not configured'});return}
   const db=getAdmin()
   const articles=((await getSetting('magazine_articles'))||[]).filter(a=>a.newsletter&&a.status!=='draft'&&a.publishAt&&Date.parse(a.publishAt)<=Date.now())
@@ -89,3 +103,4 @@ router.get('/magazine',route(async(req,res)=>{
   res.json({sent,failed})
 }))
 export default router
+

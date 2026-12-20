@@ -67,3 +67,15 @@ test('studio preferences use only allowed destinations and valid measurements', 
     assert.throws(()=>studioPreferences({...defaults,...patch}),{status:400})
   }
 })
+
+test('history is preserved with CAS and never changes working document on read', async()=>{
+ const db=store()
+ const a=await writeBuilder(db,{revision:'',workspace})
+ const next={...workspace,boards:[{...workspace.boards[0],name:'new name'}]}
+ const b=await writeBuilder(db,{revision:a.revision,workspace:next})
+ const {builderHistory}=await import('../src/lib/designBuilder.js')
+ const history=await builderHistory(db)
+ assert.equal(history.length,1)
+ assert.equal(history[0].workspace.boards[0].name,'room')
+ assert.deepEqual(await readBuilder(db),{revision:b.revision,workspace:next})
+})

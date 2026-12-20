@@ -1,4 +1,5 @@
 import crypto from 'node:crypto'
+import sharp from 'sharp'
 import { HttpError } from './http.js'
 import { getAdmin } from './supabaseAdmin.js'
 import { getSetting, setSetting } from './settings.js'
@@ -92,15 +93,41 @@ async function loadImage(url, ctx) {
  *   teaser           — the 3x3 teaser in this scale's colors
  */
 export async function generateDesignVariant(input, ctx) {
-  if (!process.env.GEMINI_API_KEY) throw new HttpError(503, 'שירות ה-AI (Gemini) לא מוגדר בשרת')
   const settings = await getAiSettings()
   const { sourceUrl, themeName, themeNote, scale, refs = {}, fixNote, prompt } = input
   const mode = input.mode || (input.kind === 'teaser' ? 'teaser' : input.wall === 'covering' ? 'paint-to-covering' : 'paint')
+  if(mode==='studio-teaser'){
+    const source=Buffer.from((await loadImage(sourceUrl,ctx)).data,'base64')
+    const refsList=Array.isArray(refs.extra)?refs.extra.slice(0,12):[]
+    const pictures=await Promise.all(refsList.slice(0,9).map(async url=>Buffer.from((await loadImage(url,ctx)).data,'base64')))
+    if(!pictures.length)throw new HttpError(400,'נדרשת לפחות תמונת מוצר מאושר')
+    const meta=await sharp(source).metadata()
+    const width=meta.width,height=meta.height
+    if(!width||!height)throw new HttpError(400,'תמונת מקור לא תקינה')
+    const tiles=[]
+    for(let i=0;i<9;i++){
+      let img
+      if(i<pictures.length)img=sharp(pictures[i]).resize(336,336,{fit:'contain',background:'#f5f1eb'})
+      else {
+        const w=Math.max(1,Math.floor(width/3)),h=Math.max(1,Math.floor(height/3))
+        img=sharp(source).extract({left:(i%3)*w,top:Math.floor(i/3)*h,width:w,height:h}).resize(336,336,{fit:'cover'})
+      }
+      tiles.push({input:await img.flatten({background:'#f5f1eb'}).png().toBuffer(),left:4+(i%3)*340,top:4+Math.floor(i/3)*340})
+    }
+    const output=await sharp({create:{width:1024,height:1024,channels:3,background:'#fff'}}).composite(tiles).jpeg({quality:92}).toBuffer()
+    const path='ai-drafts/'+crypto.randomUUID()+'.jpg'
+    const storage=getAdmin().storage.from('package-images')
+    const {error}=await storage.upload(path,output,{contentType:'image/jpeg',upsert:false})
+    if(error)throw error
+    return {url:storage.getPublicUrl(path).data.publicUrl,model:'studio-collage'}
+  }
+  if (!process.env.GEMINI_API_KEY) throw new HttpError(503, 'שירות ה-AI (Gemini) לא מוגדר בשרת')
+  const studioPrompt=mode==='studio-render' ? 'Photorealistic interior design. Furnish this supplied room with the actual supplied product references. Keep the architecture, centered window and floor; use a 2.40m ceiling, natural Roman shade, camera inside room without doorframe, bed in corner; keep actual dimensions, realistic materials. One painted wall unless designer specifies otherwise. No cornices. Do not invent substitute products; keep locked references exactly.' : mode==='studio-angle' ? 'Show the exact approved room from the requested new angle: same layout, architecture, lighting, dimensions, materials and all products. Only the camera position changes. Never add or omit objects.' : ''
   const key = { paint: 'paint', 'covering-replace': 'coveringReplace', 'paint-to-covering': 'paintToCovering', touchup: 'touchup', teaser: 'teaser' }[mode]
-  if (!key) throw new HttpError(400, 'סוג פעולה לא תקין')
+  if (!key && !studioPrompt) throw new HttpError(400, 'סוג פעולה לא תקין')
   const colors = (scale?.colors || []).map((c) => `${c.role ? `${c.role}: ` : ''}${c.name} ${c.hex}${c.code ? ` (code ${c.code})` : ''}`).join('; ')
 
-  const parts = [{ text: settings.prompts[key] }]
+  const parts = [{ text: studioPrompt || settings.prompts[key] }]
   if (themeName) parts.push({ text: `Theme: ${themeName}.${scale?.name ? ` Color scale: ${scale.name} — colors: ${colors}.` : ''}` })
   if (mode === 'paint') {
     parts.push({ text: `Exact wall paint: ${refs.colorName || 'see reference'}${refs.colorCode ? `, paint code ${refs.colorCode}` : ''}${refs.colorImage ? ' (see the paint reference image)' : ''}.` })
@@ -123,7 +150,7 @@ export async function generateDesignVariant(input, ctx) {
   if ((mode === 'covering-replace' || mode === 'paint-to-covering') && refs.coveringImage) {
     parts.push({ text: 'Real wall covering reference — use exactly this pattern and color:' }, { inlineData: await loadImage(refs.coveringImage, ctx) })
   }
-  for (const extra of (refs.extra || []).slice(0, 4)) parts.push({ text: 'Additional reference:' }, { inlineData: await loadImage(extra, ctx) })
+  for (const [index,extra] of (refs.extra || []).slice(0, mode.startsWith('studio-') || refs.studio===true ? 12 : 4).entries()) parts.push({ text: 'Additional reference: '+String(refs.labels?.[index]||'').slice(0,350) }, { inlineData: await loadImage(extra, ctx) })
 
   const { json, model } = await generateWithFallback(
     'image',

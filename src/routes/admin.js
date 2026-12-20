@@ -1,5 +1,6 @@
+import { recommendationReport } from '../lib/studioReport.js'
 import { scout } from '../lib/studioScout.js'
-import { readBuilder, writeBuilder, studioPreferences } from '../lib/designBuilder.js'
+import { readBuilder, writeBuilder, studioPreferences, builderHistory } from '../lib/designBuilder.js'
 import { addStudioItem, deleteFolder, deleteStudioItem, importRaindropCsv, saveFolder, studioState, updateStudioItem } from '../lib/studio.js'
 import { purchaseCounts } from '../lib/purchases.js'
 import { DEFAULT_PROMPTS, generateDesignVariant, getAiSettings, saveAiSettings } from '../lib/aiDesign.js'
@@ -62,7 +63,7 @@ import { busyTimes, connectUrl, connectionStatus, disconnect } from '../lib/goog
 import { availableSlots, getConsultSettings, saveConsultSettings } from '../lib/consult.js'
 
 
-const THEME_KEY_RE = /^(boy|girl|unisex):(0-2|3-5|6-10):[a-z0-9-]{1,60}$/
+const THEME_KEY_RE = /^(boy|girl|unisex):(0-2|3-5|6-10|11-17):[a-z0-9-]{1,60}$/
 const MAPPING_STATUSES = new Set(['match', 'rename', 'images', 'none', 'extra'])
 const SCALE_ID_RE = /^[a-z0-9-]{1,60}$/
 
@@ -109,16 +110,23 @@ function cleanPackageMapping(value) {
   const extras = (Array.isArray(value.extras) ? value.extras : []).slice(0, 200).map((entry) => ({
     ...cleanMappingEntry(entry),
     gender: ['boy', 'girl', 'unisex'].includes(entry?.gender) ? entry.gender : 'unisex',
-    ageGroup: ['0-2', '3-5', '6-10'].includes(entry?.ageGroup) ? entry.ageGroup : '0-2',
+    ageGroup: ['0-2', '3-5', '6-10', '11-17'].includes(entry?.ageGroup) ? entry.ageGroup : '0-2',
   }))
   return { themes, extras }
 }
 
 const router = Router()
 router.use(requireAdmin)
+router.get('/studio/scout-report',route(async(_req,res)=>{
+  const [studio,builder,report]=await Promise.all([studioState(),readBuilder(getAdmin()),getSetting('studio_scout_report')])
+  res.set('Cache-Control','no-store').json({report:recommendationReport(studio.items,builder.workspace?.reviews),lastBackgroundReport:report?.at||null})
+}))
 router.post('/studio/scout', route(async (req, res) => { res.json(await scout(req.body)) }))
 router.get("/studio/builder", route(async (_req, res) => {
   res.set("Cache-Control", "no-store").json(await readBuilder(getAdmin()))
+}))
+router.get('/studio/history',route(async(_req,res)=>{
+  res.set('Cache-Control','no-store').json({entries:await builderHistory(getAdmin())})
 }))
 router.put("/studio/builder", route(async (req, res) => {
   res.json(await writeBuilder(getAdmin(), req.body))

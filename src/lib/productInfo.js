@@ -3,6 +3,7 @@ import crypto from 'node:crypto'
 import { geminiConfigured, geminiJson } from './gemini.js'
 import { getAdmin } from './supabaseAdmin.js'
 import sharp from 'sharp'
+import { extractProductFacts } from './productFacts.js'
 
 /**
  * Product details from a shop link (admin › "הדבקת לינקים"): name, image, price,
@@ -48,18 +49,19 @@ const meta = (html, name) => {
 
 /** Reads what it can from the page HTML. Exported for tests. */
 export function parseProductHtml(html, url) {
-  const title =
+  const structured = extractProductFacts(html,url)
+  const title = structured.title ||
     meta(html, 'og:title') ||
     decode(html.match(/"subject"\s*:\s*"([^"]{3,300})"/)?.[1]) ||
     decode(html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1]).replace(/\s*[-|]\s*AliExpress.*$/i, '')
-  const priceText =
+  const priceText = structured.price ||
     meta(html, 'og:price:amount') ||
     meta(html, 'product:price:amount') ||
     meta(html, 'price') ||
     html.match(/"(?:formatedActivityPrice|formatedPrice|salePrice|minPrice)"\s*:\s*"?([^",}]+)/)?.[1] ||
     html.match(/"price"\s*:\s*"?(\d+(?:[.,]\d+)?)/)?.[1] ||
     ''
-  const currency = meta(html, 'og:price:currency') || meta(html, 'product:price:currency') || meta(html, 'priceCurrency') || ''
+  const currency = structured.currency || meta(html, 'og:price:currency') || meta(html, 'product:price:currency') || meta(html, 'priceCurrency') || ''
   const availability = (meta(html, 'og:availability') || meta(html, 'product:availability') || html.match(/"availability"\s*:\s*"([^"]+)"/)?.[1] || '').toLowerCase()
   const soldOut = /out ?of ?stock|soldout|sold out|discontinued|אזל מהמלאי/.test(availability) || /"(?:isOffline|itemOffline)"\s*:\s*true/i.test(html)
   let supplier = ''
@@ -71,16 +73,18 @@ export function parseProductHtml(html, url) {
   // Variants offered (colors / sizes) and the product's dimensions, when the page lists them.
   const variants = [...new Set([...html.matchAll(/"propertyValue(?:DisplayName|Name)"\s*:\s*"([^"]{1,60})"/g)].map((m) => decode(m[1])))].slice(0, 20)
   const dims = [...html.matchAll(/"attrName"\s*:\s*"([^"]{1,40})"\s*,\s*"attrValue"\s*:\s*"([^"]{1,80})"/g)]
-    .filter((m) => /size|dimension|measure|length|width|height|מיד/i.test(m[1]))
+    .filter((m) => /size|dimension|measure|length|width|height|depth|diameter|מיד/i.test(m[1]))
     .map((m) => `${decode(m[1])}: ${decode(m[2])}`)
+  const dimensions = [...new Set(dims)].slice(0,4).join(' · ')
   return {
+    facts: {...structured.facts, originalTitle:title, currency, dimensions, variants:variants.join(' · '), availability:structured.facts.availability || (soldOut?'out':'')},
     variants,
-    dimensions: [...new Set(dims)].slice(0, 4).join(' · '),
+    dimensions,
     title: title.slice(0, 300),
-    image: extractImageFromHtml(html) || '',
+    image: structured.image || extractImageFromHtml(html) || '',
     price: decode(priceText).slice(0, 40),
     currency: currency.slice(0, 8),
-    available: soldOut ? false : availability ? /instock|in stock|available/.test(availability) || null : null,
+    available: structured.available ?? (soldOut ? false : availability ? /instock|in stock/.test(availability) || null : null),
     supplier,
   }
 }
@@ -95,7 +99,7 @@ async function inspectOne(url) {
     }
     const page = await fetchPageHtml(url)
     Object.assign(result, parseProductHtml(page.html, page.finalUrl || url))
-    if (!result.title && !result.image) result.problem = 'לא הצלחנו לקרוא את פרטי המוצר מהדף — אפשר למלא ידנית'
+    if (!result.title && !result.image || /^(aliexpress|access denied|just a moment|captcha|robot check|403 forbidden)$/i.test(result.title.trim())) { result.title = ''; result.problem = 'לא הצלחנו לקרוא את פרטי המוצר מהדף — אפשר למלא ידנית' }
   } catch {
     result.problem = 'האתר לא איפשר לקרוא את הדף — אפשר למלא ידנית'
   }
@@ -119,7 +123,7 @@ export async function suggestNames(products) {
     const items = Array.isArray(answer?.items) ? answer.items : []
     return products.map((_, i) => {
       const found = items.find((x) => Number(x.index) === i)
-      return { name: String(found?.name || '').slice(0, 80), section: SECTIONS.includes(found?.section) ? found.section : '' }
+      return { name: products[i].title && !products[i].problem ? String(found?.name || '').slice(0, 80) : '', section: SECTIONS.includes(found?.section) ? found.section : '' }
     })
   } catch {
     return products.map(() => ({ name: '', section: '' }))

@@ -1,3 +1,7 @@
+import { runStudioJob } from '../lib/studioQueue.js'
+import { getAiSettings, generateDesignVariant } from '../lib/aiDesign.js'
+import { withStudioUsage } from '../lib/studioUsage.js'
+import { isAllowedOrigin } from '../lib/origins.js'
 import { Router } from 'express'
 import { route } from '../lib/http.js'
 import { checkWatchedProducts, lastFinishedRun, processRun, sendLinkReport, startRun, RUN_INTERVAL_DAYS } from '../lib/linkCheck.js'
@@ -75,7 +79,10 @@ router.get(
 
 router.get('/magazine',route(async(req,res)=>{
   if(!authorized(req)){res.status(401).json({error:'Unauthorized'});return}
-  if(process.env.MAGAZINE_CRON_DISABLED==='true'){res.json({skipped:'newsletter disabled'});return}
+  // Run only explicitly approved, bounded Studio jobs even when newsletters are disabled.
+  let studioJob
+  try{const estimate=(await getAiSettings()).costPerImage;studioJob=await runStudioJob(getAdmin(),{estimate,produce:job=>withStudioUsage(getAdmin(),job.kind,job.estimatedUsd,()=>generateDesignVariant(job.input,{siteOrigin:'https://petite-dreams.com',isAllowedOrigin}))})}catch(error){console.warn('Studio queue:',error?.message)}
+  if(process.env.MAGAZINE_CRON_DISABLED==='true'){res.json({skipped:'newsletter disabled',studioJob});return}
   if(!emailConfigured()){res.json({skipped:'email not configured'});return}
   const db=getAdmin()
   const articles=((await getSetting('magazine_articles'))||[]).filter(a=>a.newsletter&&a.status!=='draft'&&a.publishAt&&Date.parse(a.publishAt)<=Date.now())

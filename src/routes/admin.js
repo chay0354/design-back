@@ -1,3 +1,4 @@
+import { enqueueStudioJobs, studioQueue, cancelStudioJob, runStudioJob } from '../lib/studioQueue.js'
 import { recommendationReport } from '../lib/studioReport.js'
 import { withStudioUsage, studioUsageReport } from '../lib/studioUsage.js'
 import { scout } from '../lib/studioScout.js'
@@ -121,6 +122,13 @@ router.use(requireAdmin)
 router.get('/studio/scout-report',route(async(_req,res)=>{
   const [studio,builder,report]=await Promise.all([studioState(),readBuilder(getAdmin()),getSetting('studio_scout_report')])
   res.set('Cache-Control','no-store').json({report:recommendationReport(studio.items,builder.workspace?.reviews),lastBackgroundReport:report?.at||null})
+}))
+router.get('/studio/queue',route(async(_req,res)=>{res.set('Cache-Control','no-store').json({jobs:await studioQueue(getAdmin()),estimatedUsd:(await getAiSettings()).costPerImage})}))
+router.post('/studio/queue',route(async(req,res)=>{res.json({jobs:await enqueueStudioJobs(getAdmin(),req.body,(await getAiSettings()).costPerImage)})}))
+router.post('/studio/queue/:id/cancel',route(async(req,res)=>{res.json(await cancelStudioJob(getAdmin(),req.params.id))}))
+router.post('/studio/queue/run',route(async(_req,res)=>{
+  const estimate=(await getAiSettings()).costPerImage
+  res.json(await runStudioJob(getAdmin(),{estimate,produce:job=>withStudioUsage(getAdmin(),job.kind,job.estimatedUsd,()=>generateDesignVariant(job.input,{siteOrigin:'https://petite-dreams.com',isAllowedOrigin}))}))
 }))
 router.get('/studio/usage',route(async(_req,res)=>{res.set('Cache-Control','no-store').json(await studioUsageReport(getAdmin()))}))
 router.post('/studio/scout', route(async (req, res) => { res.json(await withStudioUsage(getAdmin(),req.body?.catalog?'catalog':'search',null,()=>scout(req.body))) }))

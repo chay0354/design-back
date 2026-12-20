@@ -1,5 +1,6 @@
 import { adjustAgeShared, resolveShoppingCategories, versionForPackageId } from '../lib/themeProducts.js'
 import { Router } from 'express'
+import { sealPreview, openPreview, previewSecret } from '../lib/previewLock.js'
 import { optionalUser, requireUser } from '../lib/auth.js'
 import { getAdmin, unwrap } from '../lib/supabaseAdmin.js'
 import { HttpError, requireString, route } from '../lib/http.js'
@@ -138,11 +139,12 @@ async function packageSnapshots(rooms) {
   const ids = [...new Set(rooms.map((room) => room.packageId))]
   const versions = rooms.map((room) => versionForPackageId(room.packageId))
   const themeRowIds = [...new Set(versions.filter(Boolean).map((v) => v.rowId))]
+  const mediaIds = [...new Set(versions.filter(Boolean).map(v => 'theme-media:' + v.gender + ':' + v.ageId + ':' + v.themeId))]
   const rows = unwrap(
     await getAdmin()
       .from('app_packages')
       .select('id, data')
-      .in('id', [...ids, ...AGE_SHARED_IDS, ...themeRowIds]),
+      .in('id', [...ids, ...AGE_SHARED_IDS, ...themeRowIds, ...mediaIds]),
   )
   const published = new Map(rows.map((row) => [row.id, row.data]))
   const scaleIds = [...new Set(versions.filter(Boolean).map((v) => v.scaleId))]
@@ -155,7 +157,18 @@ async function packageSnapshots(rooms) {
   return rooms.map((room, index) => {
     const version = versions[index]
     const themeRow = version ? published.get(version.rowId) : null
-    const base = published.get(room.packageId) || room.packageSnapshot || null
+    const original = published.get(room.packageId) || room.packageSnapshot || null
+    const media = version ? published.get('theme-media:' + version.gender + ':' + version.ageId + ':' + version.themeId)?.media : null
+    const wall = room.wallDesignOption === 'covering' ? 'covering' : 'paint'
+    const versionKey = version ? version.scaleId + ':' + wall : ''
+    const render = media?.renders?.[versionKey]
+    const details = media?.roomDetails?.[versionKey]
+    const base = original ? { ...original,
+      ...(scales.get(version?.scaleId)?.colors?.length ? { colorPalette: scales.get(version.scaleId).colors.map(c => c.hex) } : {}),
+      ...(render?.hero ? { heroImage: render.hero, galleryImages: render.gallery || [] } : {}),
+      ...(details?.stills?.length ? { galleryImages: details.stills } : {}),
+      ...(room.packageSnapshot ? { frozenRoomDetails: details || {}, frozenTeaser: media?.teasers?.[versionKey] || media?.teasers?.[version?.scaleId] || room.packageSnapshot.previewImage || '' } : {}),
+    } : null
     if (themeRow?.products && base) {
       const { ageSharedMerged: _merged, ...pkg } = base
       const shoppingCategories = resolveShoppingCategories(themeRow.products, version.scaleId, room.wallDesignOption, scales.get(version.scaleId))
@@ -170,6 +183,23 @@ async function packageSnapshots(rooms) {
     return mergeAgeShared(base, sharedByAge)
   })
 }
+
+// This endpoint uses the same authoritative product/room resolution as checkout.
+router.post('/freeze', route(async (req, res) => {
+  const raw = req.body?.rooms
+  if (!Array.isArray(raw) || !raw.length || raw.length > MAX_ROOMS) throw new HttpError(400, 'Invalid rooms')
+  const rooms = raw.map(room => {
+    const packageId = requireString(room?.packageId, 'packageId', { max: 200 })
+    const packageSnapshot = room?.packageSnapshot
+    if (!packageSnapshot || packageSnapshot.id !== packageId || Array.isArray(packageSnapshot) || !Array.isArray(packageSnapshot.shoppingCategories)) throw new HttpError(400, 'Invalid package preview')
+    if (Object.keys(packageSnapshot).length > 60) throw new HttpError(400, 'Invalid package preview')
+    return { packageId, wallDesignOption: room.wallDesignOption === 'covering' ? 'covering' : 'paint', packageSnapshot }
+  })
+  const snapshots = await packageSnapshots(rooms)
+  const token = sealPreview(rooms, snapshots.map(snapshot => ({...snapshot, frozenAt: new Date().toISOString()})), previewSecret())
+  if (token.length > 140000) throw new HttpError(413, 'תצוגת החבילה גדולה מדי — נסו שוב')
+  res.set('Cache-Control', 'no-store').json({ token })
+}))
 
 async function upsertRoom(userId, room) {
   const db = getAdmin()
@@ -274,6 +304,16 @@ router.post(
       throw new HttpError(400, 'יש לסמן את שני האישורים כדי להשלים את ההזמנה')
     }
     const rooms = rawRooms.map(cleanRoom)
+    // Validate and resolve the version BEFORE reserving vouchers or charging.
+    let snapshots
+    if (req.body?.previewLock) {
+      try { snapshots = openPreview(req.body.previewLock, rooms, previewSecret()) }
+      catch { throw new HttpError(409, 'תוקף העיצוב שנבחר פג או שהוא השתנה. חזרו לתוצאות השאלון לפני התשלום.') }
+      // Metadata displayed in the account should follow the frozen design.
+      rooms.forEach((room, i) => { if (snapshots[i].name) room.packageName = snapshots[i].name })
+    } else {
+      snapshots = await packageSnapshots(rooms)
+    }
 
     const quoteResult = await buildQuote({
       roomCount: rooms.length,
@@ -367,7 +407,6 @@ router.post(
       )
     }
 
-    const snapshots = await packageSnapshots(rooms)
     const items = []
     const profileEntries = []
     for (let index = 0; index < rooms.length; index += 1) {
@@ -476,3 +515,4 @@ router.post(
 
 export { revertVoucher }
 export default router
+

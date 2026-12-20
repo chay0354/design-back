@@ -88,7 +88,7 @@ const isMissingModel = (status, message) =>
  * generateContent with model fallback. Returns { json, model }.
  * Throws HttpError with a clear Hebrew message on other failures.
  */
-export async function generateWithFallback(kind, body, { timeoutMs = 90000, timeoutMessage = 'ה-AI לא ענה בזמן, נסו שוב', errorMessage = 'שירות ה-AI החזיר שגיאה' } = {}) {
+export async function generateWithFallback(kind, body, { timeoutMs = 90000, timeoutMessage = 'ה-AI לא ענה בזמן, נסו שוב', errorMessage = 'שירות ה-AI החזיר שגיאה', onlyModel = '' } = {}) {
   // Text answers go to OpenAI when its key is set (Google search grounding stays on Gemini).
   if (kind !== 'image' && openaiConfigured() && !body.tools) {
     try {
@@ -100,7 +100,12 @@ export async function generateWithFallback(kind, body, { timeoutMs = 90000, time
     }
   }
   if (!apiKey()) throw new HttpError(503, 'שירות ה-AI (Gemini) לא מוגדר בשרת')
-  const candidates = await modelCandidates(kind)
+  let candidates = await modelCandidates(kind)
+  // An engine comparison asks for one exact model: it must be one this key can use, and it never falls back.
+  if (onlyModel) {
+    if (!candidates.includes(onlyModel)) throw new HttpError(400, `המנוע ${onlyModel} לא זמין למפתח הזה`)
+    candidates = [onlyModel]
+  }
   let lastError = ''
   for (const model of candidates) {
     const res = await fetch(`${API}/models/${model}:generateContent`, {

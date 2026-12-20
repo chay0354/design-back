@@ -10,7 +10,7 @@ import { isAllowedOrigin } from '../lib/origins.js'
 import { withoutTestOrders } from '../lib/testOrders.js'
 import { logChange } from '../lib/changeLog.js'
 import { affiliateStatus, convertLinks } from '../lib/affiliate/index.js'
-import { aliexpressConfigured, listAliexpressOrders } from '../lib/affiliate/aliexpress.js'
+import { aliexpressConfigured, listAliexpressOrders, searchAliexpressProducts } from '../lib/affiliate/aliexpress.js'
 import { convertAllStoredLinks } from '../lib/affiliate/apply.js'
 import { inspectProducts, productGallery, storeProductImage } from '../lib/productInfo.js'
 import { cleanProductImage } from '../lib/productImageClean.js'
@@ -60,7 +60,7 @@ import {
 import { autoFixBrokenLinks, matchToVisualization, suggestReplacements } from '../lib/linkSuggest.js'
 import { attributeOrders } from '../lib/affiliate/attribution.js'
 import { repairImages } from '../lib/imagesRepair.js'
-import { checkGemini } from '../lib/geminiModels.js'
+import { checkGemini, modelCandidates } from '../lib/geminiModels.js'
 import { busyTimes, connectUrl, connectionStatus, disconnect } from '../lib/googleCalendar.js'
 import { availableSlots, getConsultSettings, saveConsultSettings } from '../lib/consult.js'
 
@@ -132,6 +132,21 @@ router.post('/studio/queue/run',route(async(_req,res)=>{
 }))
 router.get('/studio/usage',route(async(_req,res)=>{res.set('Cache-Control','no-store').json(await studioUsageReport(getAdmin()))}))
 router.post('/studio/scout', route(async (req, res) => { res.json(await withStudioUsage(getAdmin(),req.body?.catalog?'catalog':'search',null,()=>scout(req.body))) }))
+/** Image engines this key can use, for the Studio's engine comparison (best known first). */
+router.get('/studio/engines', route(async (_req, res) => {
+  const settings = await getAiSettings()
+  res.json({ engines: (await modelCandidates('image')).slice(0, 6), costPerImage: settings.costPerImage })
+}))
+router.post('/studio/aliexpress-search', route(async (req, res) => {
+  if (!aliexpressConfigured()) throw new HttpError(503, 'חיפוש מוצרים חדשים ב־AliExpress יופעל אחרי חיבור מפתחות ה־API של תוכנית השותפים (ALIEXPRESS_APP_KEY, ALIEXPRESS_APP_SECRET, ALIEXPRESS_TRACKING_ID)')
+  const keywords = String(req.body?.keywords || '').trim()
+  if (!keywords) throw new HttpError(400, 'יש לכתוב מה מחפשים')
+  try {
+    res.json({ products: await searchAliexpressProducts(keywords, { minRating: Number(req.body?.minRating) || 0 }) })
+  } catch (e) {
+    throw new HttpError(502, 'AliExpress לא החזיר תוצאות: ' + String(e?.message || '').slice(0, 120))
+  }
+}))
 router.post('/studio/names', route(async (req, res) => { res.json(await withStudioUsage(getAdmin(),'names',null,()=>suggestNames(req.body))) }))
 router.get("/studio/builder", route(async (_req, res) => {
   res.set("Cache-Control", "no-store").json(await readBuilder(getAdmin()))
@@ -948,6 +963,7 @@ router.post(
         fixNote: String(body.fixNote || '').slice(0, 1000),
         mode: typeof body.mode === 'string' ? body.mode : undefined,
         prompt: String(body.prompt || '').slice(0, 2000),
+        engine: typeof body.engine === 'string' ? body.engine.slice(0, 80) : '',
       },
       { siteOrigin, isAllowedOrigin },
     )

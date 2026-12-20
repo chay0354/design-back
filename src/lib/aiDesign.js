@@ -158,7 +158,7 @@ export async function generateDesignVariant(input, ctx) {
   const { json, model } = await generateWithFallback(
     'image',
     { contents: [{ role: 'user', parts }], generationConfig: { responseModalities: ['TEXT', 'IMAGE'] } },
-    { timeoutMs: 100000, timeoutMessage: 'היצירה לקחה יותר מדי זמן — נסו שוב', errorMessage: 'ה-AI לא הצליח ליצור את התמונה' },
+    { timeoutMs: 100000, timeoutMessage: 'היצירה לקחה יותר מדי זמן — נסו שוב', errorMessage: 'ה-AI לא הצליח ליצור את התמונה', onlyModel: typeof input?.engine === 'string' ? input.engine.slice(0, 80) : '' },
   )
   const image = (json.candidates?.[0]?.content?.parts || []).find((p) => p.inlineData?.data)?.inlineData
   if (!image) throw new HttpError(502, 'לא התקבלה תמונה מה-AI — נסו שוב או הוסיפו הנחיית תיקון')

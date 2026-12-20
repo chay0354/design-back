@@ -113,3 +113,33 @@ export async function listAliexpressOrders(from, to, { maxPages = 10 } = {}) {
     trackingId: String(o.tracking_id || ''),
   }))
 }
+
+/**
+ * Product search for the Studio (Design Scout): keywords → products that ship to Israel, priced in ILS,
+ * most purchased first. Only values the API returns are passed on; nothing is filled in.
+ */
+export async function searchAliexpressProducts(keywords, { pageSize = 20, minRating = 0 } = {}) {
+  const json = await callAliexpress('aliexpress.affiliate.product.query', {
+    keywords: String(keywords || '').slice(0, 120),
+    ship_to_country: 'IL',
+    target_currency: 'ILS',
+    target_language: 'EN',
+    sort: 'LAST_VOLUME_DESC',
+    page_size: String(Math.min(50, Math.max(1, pageSize))),
+    tracking_id: process.env.ALIEXPRESS_TRACKING_ID,
+  })
+  const text = (v, max = 300) => (v === undefined || v === null ? '' : String(v).trim().slice(0, max))
+  return findObjects(json, ['product_id', 'product_title'])
+    .map((p) => ({
+      id: text(p.product_id, 40),
+      title: text(p.product_title),
+      image: /^https?:\/\//.test(p.product_main_image_url || '') ? text(p.product_main_image_url, 800) : '',
+      url: /^https?:\/\//.test(p.product_detail_url || '') ? text(p.product_detail_url, 800) : `https://www.aliexpress.com/item/${text(p.product_id, 40)}.html`,
+      price: text(p.target_sale_price || p.sale_price, 20),
+      currency: text(p.target_sale_price_currency || p.sale_price_currency, 8),
+      rating: text(p.evaluate_rate, 10),
+      purchases: text(p.lastest_volume ?? p.latest_volume, 12),
+      shop: text(p.shop_name || p.shop_id, 80),
+    }))
+    .filter((p) => p.id && p.title && (!minRating || parseFloat(p.rating) >= minRating))
+}

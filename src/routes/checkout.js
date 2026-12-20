@@ -165,7 +165,7 @@ async function packageSnapshots(rooms) {
     const details = media?.roomDetails?.[versionKey]
     const base = original ? { ...original,
       ...(scales.get(version?.scaleId)?.colors?.length ? { colorPalette: scales.get(version.scaleId).colors.map(c => c.hex) } : {}),
-      ...(render?.hero ? { heroImage: render.hero, galleryImages: render.gallery || [] } : {}),
+      ...(render?.hero ? { heroImage: render.hero, galleryImages: render.gallery || [] } : room.packageSnapshot ? { heroImage: room.packageSnapshot.heroImage || '', galleryImages: room.packageSnapshot.galleryImages || [] } : {}),
       ...(details?.stills?.length ? { galleryImages: details.stills } : {}),
       ...(room.packageSnapshot ? { frozenRoomDetails: details || {}, frozenTeaser: media?.teasers?.[versionKey] || media?.teasers?.[version?.scaleId] || room.packageSnapshot.previewImage || '' } : {}),
     } : null
@@ -198,7 +198,7 @@ router.post('/freeze', route(async (req, res) => {
   const snapshots = await packageSnapshots(rooms)
   const token = sealPreview(rooms, snapshots.map(snapshot => ({...snapshot, frozenAt: new Date().toISOString()})), previewSecret())
   if (token.length > 140000) throw new HttpError(413, 'תצוגת החבילה גדולה מדי — נסו שוב')
-  res.set('Cache-Control', 'no-store').json({ token })
+  res.set('Cache-Control', 'no-store').json({ token, previews: snapshots.map(s=>({id:s.id,teaser:s.frozenTeaser||'',colors:s.colorPalette||[],englishName:s.frozenRoomDetails?.englishName||s.englishName||''})) })
 }))
 
 async function upsertRoom(userId, room) {

@@ -1,7 +1,7 @@
 import { enqueueStudioJobs, studioQueue, cancelStudioJob, runStudioJob } from '../lib/studioQueue.js'
 import { recommendationReport } from '../lib/studioReport.js'
 import { withStudioUsage, studioUsageReport } from '../lib/studioUsage.js'
-import { scout } from '../lib/studioScout.js'
+import { scout, suggestNames } from '../lib/studioScout.js'
 import { readBuilder, writeBuilder, studioPreferences, builderHistory } from '../lib/designBuilder.js'
 import { addStudioItem, deleteFolder, deleteStudioItem, importRaindropCsv, saveFolder, studioState, updateStudioItem } from '../lib/studio.js'
 import { purchaseCounts } from '../lib/purchases.js'
@@ -132,6 +132,7 @@ router.post('/studio/queue/run',route(async(_req,res)=>{
 }))
 router.get('/studio/usage',route(async(_req,res)=>{res.set('Cache-Control','no-store').json(await studioUsageReport(getAdmin()))}))
 router.post('/studio/scout', route(async (req, res) => { res.json(await withStudioUsage(getAdmin(),req.body?.catalog?'catalog':'search',null,()=>scout(req.body))) }))
+router.post('/studio/names', route(async (req, res) => { res.json(await withStudioUsage(getAdmin(),'names',null,()=>suggestNames(req.body))) }))
 router.get("/studio/builder", route(async (_req, res) => {
   res.set("Cache-Control", "no-store").json(await readBuilder(getAdmin()))
 }))

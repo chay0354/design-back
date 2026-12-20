@@ -15,7 +15,9 @@ test('product details are read from the page', () => {
     <meta property="og:image" content="https://ae01.alicdn.com/kf/lamp.jpg">
     <meta property="og:price:amount" content="42.90"><meta property="og:price:currency" content="ILS">
     <meta property="og:availability" content="instock"></head></html>`
-  assert.deepEqual(parseProductHtml(html, 'https://he.aliexpress.com/item/1.html'), {
+  const { facts, ...info } = parseProductHtml(html, 'https://he.aliexpress.com/item/1.html')
+  assert.equal(typeof facts, 'object')
+  assert.deepEqual(info, {
     variants: [],
     dimensions: '',
     title: 'Kids Cloud Night Lamp & Light',

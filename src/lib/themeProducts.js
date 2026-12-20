@@ -16,7 +16,7 @@ export const SECTION_LABEL = Object.fromEntries(SECTIONS.map((s) => [s.id, s.lab
 export const THEME_PRODUCTS_PREFIX = 'theme-products:'
 
 const GENDERS = ['boy', 'girl', 'unisex']
-const AGES = ['0-2', '3-5', '6-10']
+const AGES = ['0-2', '3-5', '6-10', '11-17']
 // Packages saved before the catalog: "<base>-boy-<scale>" are the boys 0-2 themes.
 const LEGACY_THEMES = { animals: 'safari', adventures: 'adventures', 'sea-ships': 'sea-ships', transport: 'transport' }
 

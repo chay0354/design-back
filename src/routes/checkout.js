@@ -22,7 +22,7 @@ const router = Router()
 const MAX_ROOMS = 10
 const UUID = /^[0-9a-f-]{36}$/i
 const GENDERS = new Set(['boy', 'girl', 'unisex'])
-const AGE_GROUPS = new Set(['0-2', '3-5', '6-10'])
+const AGE_GROUPS = new Set(['0-2', '3-5', '6-10', '11-17'])
 
 function cleanChild(child) {
   const age = Number(child?.age)

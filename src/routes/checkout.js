@@ -1,4 +1,5 @@
 import { adjustAgeShared, resolveShoppingCategories, versionForPackageId } from '../lib/themeProducts.js'
+import { displayPalette } from '../lib/paletteDisplay.js'
 import { Router } from 'express'
 import { sealPreview, openPreview, previewSecret } from '../lib/previewLock.js'
 import { optionalUser, requireUser } from '../lib/auth.js'
@@ -67,7 +68,14 @@ async function ownedRoomIndexes(userId, roomIds) {
   return roomIds.flatMap((id, index) => (owned.has(id) ? [index] : []))
 }
 
-async function buildQuote({ roomCount, couponCode, voucherCode, upgradeIndexes = [] }) {
+/** A customer who already has a paid package gets the returning-customer rate on a real additional room. */
+async function isReturningCustomer(userId) {
+  if (!userId) return false
+  const { count } = await getAdmin().from('orders').select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('status', 'paid')
+  return (count || 0) > 0
+}
+
+async function buildQuote({ roomCount, couponCode, voucherCode, upgradeIndexes = [], returningCustomer = false }) {
   const roomPrice = await getRoomPrice()
   let coupon = null
   let couponError = null
@@ -95,6 +103,7 @@ async function buildQuote({ roomCount, couponCode, voucherCode, upgradeIndexes =
     couponPercent: coupon ? Number(coupon.discount_percent) : 0,
     voucherPackages: voucherRemaining,
     upgradeIndexes,
+    returningCustomer,
   })
 
   return { quote, coupon, couponError, voucher, voucherRemaining, voucherError, roomPrice }
@@ -125,6 +134,7 @@ router.post(
       couponCode: req.body?.couponCode,
       voucherCode: req.body?.voucherCode,
       upgradeIndexes: await ownedRoomIndexes(req.user?.id, roomIds),
+      returningCustomer: await isReturningCustomer(req.user?.id),
     })
     res.json(quoteResponse(result))
   }),
@@ -164,7 +174,7 @@ async function packageSnapshots(rooms) {
     const render = media?.renders?.[versionKey]
     const details = media?.roomDetails?.[versionKey]
     const base = original ? { ...original,
-      ...(scales.get(version?.scaleId)?.colors?.length ? { colorPalette: scales.get(version.scaleId).colors.map(c => c.hex) } : {}),
+      ...(scales.get(version?.scaleId)?.colors?.length ? { colorPalette: displayPalette(version.scaleId, scales.get(version.scaleId).colors) } : {}),
       ...(render?.hero ? { heroImage: render.hero, galleryImages: render.gallery || [] } : room.packageSnapshot ? { heroImage: room.packageSnapshot.heroImage || '', galleryImages: room.packageSnapshot.galleryImages || [] } : {}),
       ...(details?.stills?.length ? { galleryImages: details.stills } : {}),
       ...(room.packageSnapshot ? { frozenRoomDetails: details || {}, frozenTeaser: media?.teasers?.[versionKey] || media?.teasers?.[version?.scaleId] || room.packageSnapshot.previewImage || '' } : {}),
@@ -289,6 +299,17 @@ async function recordOnProfile(userId, entries) {
   )
 }
 
+/** An Israeli mobile number as 05XXXXXXXX; '' when none was given, null when it is not valid. */
+export function israeliMobile(value) {
+  if (value == null || (typeof value === 'string' && !value.trim())) return ''
+  if (typeof value !== 'string') return null
+  let digits = value.replace(/[\s\-().]/g, '')
+  if (!/^\+?\d+$/.test(digits)) return null
+  digits = digits.replace(/^\+/, '')
+  if (digits.startsWith('972')) digits = `0${digits.slice(3).replace(/^0/, '')}`
+  return /^05\d{8}$/.test(digits) ? digits : null
+}
+
 router.post(
   '/orders',
   requireUser,
@@ -300,9 +321,14 @@ router.post(
     const customerName = requireString(req.body?.fullName, 'fullName', { max: 120, optional: true })
 
     // Both purchase confirmations ("ידוע לי כי…") are required for every order.
-    if (req.body?.acceptedTerms !== true) {
+    const consentTexts = (Array.isArray(req.body?.acceptedConsents) ? req.body.acceptedConsents : []).filter(
+      (text) => typeof text === 'string' && text.trim(),
+    )
+    if (req.body?.acceptedTerms !== true || consentTexts.length < 2) {
       throw new HttpError(400, 'יש לסמן את שני האישורים כדי להשלים את ההזמנה')
     }
+    const orderPhone = israeliMobile(req.body?.phone)
+    if (!orderPhone) throw new HttpError(400, 'יש להזין מספר טלפון נייד ישראלי תקין')
     const rooms = rawRooms.map(cleanRoom)
     // Validate and resolve the version BEFORE reserving vouchers or charging.
     let snapshots
@@ -323,6 +349,7 @@ router.post(
         user.id,
         rooms.map((room) => room.roomId),
       ),
+      returningCustomer: await isReturningCustomer(user.id),
     })
     if (quoteResult.couponError) throw new HttpError(409, quoteResult.couponError.message, quoteResult.couponError)
     if (quoteResult.voucherError) throw new HttpError(409, quoteResult.voucherError.message, quoteResult.voucherError)
@@ -376,7 +403,7 @@ router.post(
       commission_amount: commissionFor(quote.total, commissionPercent),
       voucher_id: voucherUsed > 0 ? voucher.id : null,
       voucher_packages_used: voucherUsed,
-      phone: typeof req.body?.phone === 'string' ? req.body.phone.replace(/[^\d+\-\s]/g, '').trim().slice(0, 30) : '',
+      phone: orderPhone,
       marketing_opt_in: req.body?.marketingOptIn === true,
       customer_name: customerName,
       // The exact confirmation texts the customer approved, as worded at that moment.

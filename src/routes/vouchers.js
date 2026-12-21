@@ -123,6 +123,11 @@ router.post(
     if (!Number.isInteger(packagesCount) || packagesCount < 1 || packagesCount > MAX_VOUCHER_PACKAGES) {
       throw new HttpError(400, 'Invalid packagesCount')
     }
+    // Both gift confirmations (self-implementation + terms) are required, as on a regular order.
+    const consents = (Array.isArray(body.acceptedConsents) ? body.acceptedConsents : []).filter((t) => typeof t === 'string' && t.trim())
+    if (body.acceptedTerms !== true || consents.length < 2) {
+      throw new HttpError(400, 'יש לסמן את שני האישורים כדי להשלים את ההזמנה')
+    }
     const deliveryMethod = ['email', 'whatsapp', 'self'].includes(body.deliveryMethod) ? body.deliveryMethod : 'email'
     const recipientEmail = requireString(body.recipientEmail, 'recipientEmail', { max: 200, optional: true })
     if (deliveryMethod === 'email' && !isEmail(recipientEmail)) {

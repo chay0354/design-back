@@ -381,4 +381,35 @@ router.post(
   }),
 )
 
+/**
+ * The customer moves the current design of a room to the archive (after confirming).
+ * Nothing is deleted: the purchase, its content and the room's story stay and can be restored.
+ */
+router.post(
+  '/:roomId/archive',
+  requireUser,
+  route(async (req, res) => {
+    const db = getAdmin()
+    const userId = req.user.id
+    const roomId = req.params.roomId
+    const orderItemId = requireString(req.body?.orderItemId, 'orderItemId', { max: 60 })
+    const item = unwrap(
+      await db.from('order_items').select('id, room_id, archived_at').eq('id', orderItemId).eq('user_id', userId).maybeSingle(),
+    )
+    if (!item || item.room_id !== roomId) throw new HttpError(404, 'Package not found for this room')
+    if (item.archived_at) {
+      res.json({ ok: true, unchanged: true })
+      return
+    }
+    const now = new Date().toISOString()
+    unwrap(await db.from('order_items').update({ archived_at: now }).eq('id', item.id).eq('user_id', userId))
+    const profile = unwrap(await db.from('petite_profiles').select('children').eq('id', userId).single())
+    const children = (Array.isArray(profile.children) ? profile.children : []).map((child) =>
+      child.roomId === roomId && child.orderItemId === item.id && !child.archivedAt ? { ...child, archivedAt: now } : child,
+    )
+    unwrap(await db.from('petite_profiles').update({ children, updated_at: now }).eq('id', userId))
+    res.json({ ok: true, archivedAt: now })
+  }),
+)
+
 export default router

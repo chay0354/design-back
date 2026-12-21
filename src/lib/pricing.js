@@ -3,15 +3,19 @@
  * shows a quote from here and can never send its own amounts.
  *
  * Rules:
- * - First room: full room price. Every additional room in the same order: 20% off.
- * - A new design for a room the customer already owns ("upgrade"): 20% off too.
+ * - First room: full room price. Every additional room in the same order: 15% off.
+ * - A new design for a room the customer already owns ("upgrade", My next room): 10% off.
+ * - A real additional room for a returning customer (a later order): 5% off.
+ * - Only one of these per room — the largest that applies, never combined.
  * - A gift voucher pays for whole packages, starting with the most expensive rooms.
  * - A coupon is never added on top of another discount: on each paid room the
  *   customer gets whichever is larger, the extra-room discount or the coupon.
  */
 
 export const DEFAULT_ROOM_PRICE = 540
-export const EXTRA_ROOM_DISCOUNT_PERCENT = 20
+export const EXTRA_ROOM_DISCOUNT_PERCENT = 15
+export const UPGRADE_DISCOUNT_PERCENT = 10
+export const RETURNING_ROOM_DISCOUNT_PERCENT = 5
 
 const round2 = (value) => Math.round(value * 100) / 100
 
@@ -26,6 +30,7 @@ export function listPriceForRoom(roomPrice, roomIndex) {
  * @param {number} [input.couponPercent]  0 when no coupon
  * @param {number} [input.voucherPackages] packages still available on the voucher
  * @param {number[]} [input.upgradeIndexes] rooms that replace a package the customer already owns
+ * @param {boolean} [input.returningCustomer] the customer already bought a package before
  */
 export function quoteOrder({
   roomCount,
@@ -33,6 +38,7 @@ export function quoteOrder({
   couponPercent = 0,
   voucherPackages = 0,
   upgradeIndexes = [],
+  returningCustomer = false,
 }) {
   if (!Number.isInteger(roomCount) || roomCount < 1) throw new Error('roomCount must be a positive integer')
   const upgrades = new Set(upgradeIndexes)
@@ -40,8 +46,14 @@ export function quoteOrder({
   const items = Array.from({ length: roomCount }, (_, index) => {
     const fullPrice = roomPrice
     const upgrade = upgrades.has(index)
-    const extraRoomPrice = listPriceForRoom(roomPrice, upgrade ? Math.max(1, index) : index)
-    return { index, fullPrice, extraRoomPrice, upgrade }
+    const options = [
+      { kind: 'sibling', percent: index > 0 ? EXTRA_ROOM_DISCOUNT_PERCENT : 0 },
+      { kind: 'upgrade', percent: upgrade ? UPGRADE_DISCOUNT_PERCENT : 0 },
+      { kind: 'returning', percent: returningCustomer && !upgrade ? RETURNING_ROOM_DISCOUNT_PERCENT : 0 },
+    ].sort((a, b) => b.percent - a.percent)
+    const chosen = options[0]
+    const extraRoomPrice = chosen.percent ? Math.round(roomPrice * (1 - chosen.percent / 100)) : roomPrice
+    return { index, fullPrice, extraRoomPrice, upgrade, kind: chosen.percent ? chosen.kind : '' }
   })
 
   // Vouchers cover whole packages; give the customer the most valuable rooms first.
@@ -67,7 +79,7 @@ export function quoteOrder({
     let discountType = ''
     if (best < item.fullPrice) {
       if (couponPercent > 0 && couponPrice <= item.extraRoomPrice) discountType = 'coupon'
-      else discountType = item.upgrade ? 'upgrade' : 'sibling'
+      else discountType = item.kind || 'sibling'
     }
     return {
       index: item.index,

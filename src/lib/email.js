@@ -92,7 +92,7 @@ export function layout(inner, { preheader = '' } = {}) {
 <tr><td align="center">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#FFFFFF;border-radius:16px;overflow:hidden;">
 <tr><td style="padding:28px 24px 8px;text-align:center;">
-<img src="${siteUrl()}/assets/logo-full.png" alt="Petite Dreams" width="160" style="max-width:160px;height:auto;">
+<img src="${siteUrl()}/assets/logo-designed-to-grow.png" alt="Petite Dreams" width="160" style="max-width:160px;height:auto;">
 </td></tr>
 <tr><td style="padding:8px 24px 28px;text-align:right;font-size:15px;line-height:1.7;">${inner}</td></tr>
 </table>
@@ -219,7 +219,7 @@ export function brandLayout(inner, { preheader = '' } = {}) {
 <tr><td align="center" style="padding:28px 16px 32px;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;direction:rtl;font-family:${FONT};color:${BODY};">
 <tr><td align="center" style="padding-bottom:22px;">
-<a href="${siteUrl()}/" style="text-decoration:none;"><img src="${asset('/assets/logo-full.png')}" alt="Petite Dreams" width="190" style="display:block;width:190px;max-width:70%;height:auto;border:0;"></a>
+<a href="${siteUrl()}/" style="text-decoration:none;"><img src="${asset('/assets/logo-designed-to-grow.png')}" alt="Petite Dreams" width="190" style="display:block;width:190px;max-width:70%;height:auto;border:0;"></a>
 </td></tr>
 ${inner}
 </table>
@@ -269,6 +269,17 @@ function packageCard(item, orderNumber) {
 </td></tr>`
 }
 
+/** Meet Ella — the studio's digital interior designer, as on the purchase screens (name, divider, role). */
+export function ellaStrip() {
+  return `<tr><td style="padding:22px 0 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#FAF8F5" style="background:#FAF8F5;"><tr><td style="padding:16px 12px;text-align:center;font-family:${FONT};">
+<table role="presentation" align="center" cellpadding="0" cellspacing="0"><tr>
+<td style="padding:0 14px 0 0;text-align:right;font-size:16px;line-height:1.35;color:${INK};">מעצבת הפנים<br>הדיגיטלית שלכם</td>
+<td style="border-right:1px solid #A08670;padding:0 0 0 14px;width:0;"></td>
+<td dir="ltr" style="padding:0 0 0 14px;text-align:center;"><span style="display:block;font-size:11px;letter-spacing:3px;color:${MUTED};">MEET</span><span style="display:block;font-family:Georgia,serif;font-size:28px;line-height:1.1;color:#7A5F44;">Ella</span></td>
+</tr></table>
+</td></tr></table></td></tr>`
+}
+
 function infoStrip() {
   const cell = (icon, text) =>
     `<td width="33%" style="text-align:center;padding:16px 6px;vertical-align:top;"><img src="${asset(`/assets/email/${icon}.png`)}" alt="" width="26" height="26" style="border:0;"><p style="margin:6px 0 0;font-size:12.5px;line-height:1.5;color:${BODY};">${text}</p></td>`
@@ -295,6 +306,7 @@ export function orderConfirmationEmail({ order, items, contacts = { email: 'stud
     row(brandButton(`${siteUrl()}/account`, 'כניסה לאזור האישי ←'), 'padding:0;'),
     row(`<p style="margin:0;font-size:13px;color:${MUTED};">${many ? 'חבילות העיצוב שלכם זמינות' : 'חבילת העיצוב שלכם זמינה'} עבורכם ללא הגבלת זמן.</p>`, 'padding:12px 0 0;'),
     infoStrip(),
+    ellaStrip(),
     row(`<p style="margin:0;font-size:16px;line-height:1.7;">מאחלים לכם רגעים קטנים של יצירה והשראה,</p><p style="margin:4px 0 0;font-size:16px;color:#8B6A3E;">צוות Petite Dreams</p>`, 'padding:28px 0 0;'),
     hr(),
     row(`<p style="margin:0;font-size:13px;color:${MUTED};">נתקלתם בבעיה טכנית? נשמח לסייע.</p>
@@ -319,7 +331,7 @@ export function voucherCardHtml(voucher) {
   return `<table role="presentation" align="center" width="100%" cellpadding="0" cellspacing="0" bgcolor="#FBF7F1" style="max-width:340px;margin:0 auto;background:#FBF7F1;box-shadow:0 8px 24px rgba(60,56,52,.12);">
 <tr><td style="padding:10px;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #B9A895;">
-<tr><td style="padding:22px 0 0;text-align:center;"><img src="${asset('/assets/logo-full.png')}" alt="Petite Dreams" width="150" style="width:150px;height:auto;border:0;"></td></tr>
+<tr><td style="padding:22px 0 0;text-align:center;"><img src="${asset('/assets/logo-designed-to-grow.png')}" alt="Petite Dreams" width="150" style="width:150px;height:auto;border:0;"></td></tr>
 <tr><td style="padding:12px 0 0;"><img src="${asset('/assets/gift/ribbon.png')}" alt="" width="318" style="display:block;width:100%;height:auto;border:0;"></td></tr>
 <tr><td style="padding:16px 20px 22px;text-align:center;font-family:${FONT};color:${INK};">
 <p style="margin:0;font-size:26px;">שובר מתנה</p>
@@ -351,6 +363,7 @@ export function voucherRecipientEmail(voucher, _template, contacts = { email: 's
 <p style="margin:8px 0 0;font-size:18px;line-height:1.6;color:${INK};">קיבלתם מתנה מיוחדת${giver ? ` מאת<br>${escapeHtml(giver)}` : ''}</p>`, 'padding:0 0 22px;'),
     row(`<a href="${escapeHtml(url)}" style="text-decoration:none;"><img src="${asset('/assets/email/gift-voucher.jpg')}" alt="שובר מתנה של Petite Dreams" width="520" style="display:block;width:100%;height:auto;border:0;"></a>`),
     row(brandButton(url, 'לפתיחת המתנה'), 'padding:4px 0 0;'),
+    ellaStrip(),
     row(`<p style="margin:0;font-size:15px;color:${INK};">יש שאלות? נשמח לסייע.</p>
 <p style="margin:4px 0 0;"><a href="${escapeHtml(mailtoLink(contacts.email, 'שאלה לגבי שובר מתנה'))}" style="font-size:15px;color:${INK};text-decoration:underline;">יצירת קשר</a></p>`, 'padding:26px 0 0;'),
     hr(),
@@ -389,6 +402,7 @@ ${detail('סכום ששולם', `₪${escapeHtml(total)}`)}
     row(voucherCardHtml(voucher)),
     row(brandButton(voucherRedeemUrl(voucher.code), 'הקישור האישי לפתיחת המתנה'), 'padding:4px 0 0;'),
     row(`<p style="margin:0;font-size:13px;color:${MUTED};">מסמך הרכישה יונפק על שמכם ויישלח בנפרד.</p>`, 'padding:14px 0 0;'),
+    ellaStrip(),
     hr(),
     row(`<p style="margin:0;font-size:13px;color:${MUTED};">יש שאלות? נשמח לסייע.</p><p style="margin:4px 0 0;"><a href="${escapeHtml(mailtoLink(contacts.email, `שובר מתנה | הזמנה מס׳ ${orderNumber}`))}" style="font-size:13px;color:${INK};text-decoration:underline;">יצירת קשר</a></p>`, 'padding:16px 0 0;'),
     row(`<p dir="ltr" style="margin:0;font-size:12px;letter-spacing:1px;color:${MUTED};">© Petite Dreams</p>`, 'padding:12px 0 0;'),

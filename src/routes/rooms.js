@@ -276,12 +276,30 @@ router.get(
   }),
 )
 
-function cleanAllocationChild(raw, index) {
+/** Whole years between a YYYY-MM-DD birth date and today; null when the date is missing, malformed or in the future. */
+export function ageFromBirthDate(value, today = new Date()) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null
+  const [y, m, d] = value.split('-').map(Number)
+  const born = new Date(Date.UTC(y, m - 1, d))
+  if (born.getUTCFullYear() !== y || born.getUTCMonth() !== m - 1 || born.getUTCDate() !== d) return null
+  if (born.getTime() > today.getTime()) return null
+  let age = today.getUTCFullYear() - y
+  if (today.getUTCMonth() + 1 < m || (today.getUTCMonth() + 1 === m && today.getUTCDate() < d)) age -= 1
+  return age
+}
+
+export function cleanAllocationChild(raw, index) {
   const name = String(raw?.name || '').trim()
   if (!name) throw new HttpError(400, `חסר שם לילד מספר ${index + 1}`)
+  const gender = raw?.gender === 'girl' || raw?.gender === 'boy' ? raw.gender : ''
+  // A birth date (required for a new child in My Family V3) wins over a typed age: the age is derived from it.
+  if (raw?.birthDate) {
+    const fromBirth = ageFromBirthDate(raw.birthDate)
+    if (fromBirth === null || fromBirth > 18) throw new HttpError(400, `תאריך לידה לא תקין עבור ${name}`)
+    return { name: name.slice(0, 80), age: fromBirth, gender, birthDate: raw.birthDate }
+  }
   const age = Number.parseInt(raw?.age, 10)
   if (!Number.isInteger(age) || age < 0 || age > 18) throw new HttpError(400, `גיל לא תקין עבור ${name}`)
-  const gender = raw?.gender === 'girl' || raw?.gender === 'boy' ? raw.gender : ''
   return { name: name.slice(0, 80), age, gender }
 }
 
@@ -319,6 +337,7 @@ router.post(
       target.name = roomChildren.map((child) => child.name).join(' ו')
       target.age = roomChildren[0].age
       target.gender = roomChildren[0].gender || target.gender
+      if (roomChildren[0].birthDate) target.birthDate = roomChildren[0].birthDate
     }
 
     unwrap(await db.from('petite_profiles').update({ children, updated_at: now }).eq('id', userId))

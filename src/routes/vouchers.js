@@ -141,7 +141,8 @@ router.post(
       giver_name: requireString(body.giverName, 'giverName', { max: 120 }),
       personal_message: requireString(body.personalMessage, 'personalMessage', { max: 600, optional: true }),
       buyer_name: requireString(body.buyerName, 'buyerName', { max: 120, optional: true }) || req.user.name,
-      buyer_email: req.user.email,
+      // The buyer's email from the gift form (V15) receives the confirmation and invoice; else the account email.
+      buyer_email: (isEmail(String(body.buyerEmail || '').trim()) ? String(body.buyerEmail).trim().toLowerCase() : req.user.email),
       buyer_user_id: req.user.id,
       delivery_method: deliveryMethod,
       packages_count: packagesCount,

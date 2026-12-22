@@ -17,6 +17,7 @@ import {
 } from '../lib/roomVisualizer.js'
 
 import { getSetting } from '../lib/settings.js'
+import { applyComposition, applyProfileRemoval, applyRoomRemoval } from '../lib/family.js'
 const router = Router()
 
 router.get('/magazine/subscription',requireUser,route(async(req,res)=>{const row=unwrap(await getAdmin().from('magazine_subscriptions').select('subscribed').eq('user_id',req.user.id).maybeSingle());res.json({subscribed:row?.subscribed===true})}))
@@ -342,6 +343,68 @@ router.post(
 
     unwrap(await db.from('petite_profiles').update({ children, updated_at: now }).eq('id', userId))
     res.json({ ok: true })
+  }),
+)
+
+/** Reads the room records and family list, applies one My Family change and saves both together. */
+async function changeFamily(userId, change) {
+  const db = getAdmin()
+  const profile = unwrap(await db.from('petite_profiles').select('children, family, updated_at').eq('id', userId).single())
+  const now = new Date().toISOString()
+  const state = {
+    children: Array.isArray(profile.children) ? profile.children.map((c) => ({ ...c })) : [],
+    family: Array.isArray(profile.family) ? profile.family.map((f) => ({ ...f })) : [],
+  }
+  const result = change(state, now)
+  // Optimistic lock: if the profile changed meanwhile (another tab, a purchase), nothing is written.
+  const saved = unwrap(
+    await db
+      .from('petite_profiles')
+      .update({ children: result.children, family: result.family, updated_at: now })
+      .eq('id', userId)
+      .eq('updated_at', profile.updated_at)
+      .select('id'),
+  )
+  if (!saved.length) throw new HttpError(409, 'החדרים עודכנו בינתיים. רעננו את הדף ונסו שוב.')
+  if (result.archived?.length) {
+    unwrap(await db.from('order_items').update({ archived_at: now }).eq('user_id', userId).in('id', result.archived).is('archived_at', null))
+  }
+  return { children: result.children, family: result.family }
+}
+
+/** Removes a child with no active room from active management (never deletes history). */
+router.post(
+  '/family/remove-profile',
+  requireUser,
+  route(async (req, res) => {
+    const kid = cleanAllocationChild(req.body?.child, 0)
+    const out = await changeFamily(req.user.id, (state, now) => applyProfileRemoval(state, kid, now))
+    res.json({ ok: true, family: out.family })
+  }),
+)
+
+/** My Family: the children of one room (add an existing / new child, remove an assignment). Free of charge. */
+router.post(
+  '/:roomId/composition',
+  requireUser,
+  route(async (req, res) => {
+    const roomId = requireString(req.params.roomId, 'roomId', { max: 60 })
+    const raw = Array.isArray(req.body?.children) ? req.body.children.slice(0, 8) : []
+    const kids = raw.map(cleanAllocationChild)
+    const out = await changeFamily(req.user.id, (state, now) => applyComposition(state, roomId, kids, now))
+    res.json({ ok: true, children: out.children, family: out.family })
+  }),
+)
+
+/** My Family: remove a room from the active rooms; its kids join another room or stay without a room. */
+router.post(
+  '/:roomId/remove',
+  requireUser,
+  route(async (req, res) => {
+    const roomId = requireString(req.params.roomId, 'roomId', { max: 60 })
+    const moveTo = req.body?.moveTo ? requireString(req.body.moveTo, 'moveTo', { max: 60 }) : null
+    const out = await changeFamily(req.user.id, (state, now) => applyRoomRemoval(state, roomId, moveTo, now))
+    res.json({ ok: true, children: out.children, family: out.family })
   }),
 )
 

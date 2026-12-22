@@ -1,3 +1,4 @@
+import { settleAfterPurchase } from '../lib/family.js'
 import { adjustAgeShared, resolveShoppingCategories, versionForPackageId } from '../lib/themeProducts.js'
 import { displayPalette } from '../lib/paletteDisplay.js'
 import { Router } from 'express'
@@ -263,12 +264,13 @@ async function revertVoucher(voucherId, packages) {
 async function recordOnProfile(userId, entries) {
   const db = getAdmin()
   const profile = unwrap(
-    await db.from('petite_profiles').select('purchased_packages, children').eq('id', userId).single(),
+    await db.from('petite_profiles').select('purchased_packages, children, family').eq('id', userId).single(),
   )
   const purchased = new Set(profile.purchased_packages || [])
   const children = Array.isArray(profile.children) ? [...profile.children] : []
   const now = new Date().toISOString()
 
+  const newRecords = []
   for (const entry of entries) {
     purchased.add(entry.packageId)
     if (entry.replacesRoom) {
@@ -289,12 +291,19 @@ async function recordOnProfile(userId, entries) {
       orderItemId: entry.orderItemId,
       roomChildren: entry.roomChildren,
     })
+    newRecords.push(children[children.length - 1])
+  }
+  // My Family: a child who got a new room leaves the shared room it came from (that room stays active
+  // with the others) and the "no active room" list. Only after the payment succeeded.
+  const settled = settleAfterPurchase({ children, family: Array.isArray(profile.family) ? profile.family : [] }, newRecords, now)
+  if (settled.archived.length) {
+    await db.from('order_items').update({ archived_at: now }).eq('user_id', userId).in('id', settled.archived).is('archived_at', null)
   }
 
   unwrap(
     await db
       .from('petite_profiles')
-      .update({ purchased_packages: [...purchased], children, updated_at: now })
+      .update({ purchased_packages: [...purchased], children, family: settled.family, updated_at: now })
       .eq('id', userId),
   )
 }

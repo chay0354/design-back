@@ -272,10 +272,9 @@ function packageCard(item, orderNumber) {
 /** Meet Ella — the studio's digital interior designer, as on the purchase screens (name, divider, role). */
 export function ellaStrip() {
   return `<tr><td style="padding:22px 0 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#FAF8F5" style="background:#FAF8F5;"><tr><td style="padding:16px 12px;text-align:center;font-family:${FONT};">
-<table role="presentation" align="center" cellpadding="0" cellspacing="0"><tr>
-<td style="padding:0 14px 0 0;text-align:right;font-size:16px;line-height:1.35;color:${INK};">מעצבת הפנים<br>הדיגיטלית שלכם</td>
-<td style="border-right:1px solid #A08670;padding:0 0 0 14px;width:0;"></td>
-<td dir="ltr" style="padding:0 0 0 14px;text-align:center;"><span style="display:block;font-size:11px;letter-spacing:3px;color:${MUTED};">MEET</span><span style="display:block;font-family:Georgia,serif;font-size:28px;line-height:1.1;color:#7A5F44;">Ella</span></td>
+<table role="presentation" align="center" cellpadding="0" cellspacing="0" dir="rtl"><tr>
+<td dir="ltr" style="border-left:1px solid #A08670;padding:1px 14px 1px 14px;text-align:center;"><span style="display:block;font-size:11px;letter-spacing:3px;color:${MUTED};">MEET</span><span style="display:block;font-family:Georgia,serif;font-size:28px;line-height:1.1;color:#7A5F44;">Ella</span></td>
+<td dir="rtl" style="padding:0 14px;text-align:right;font-size:16px;line-height:1.35;color:${INK};">מעצבת הפנים<br>הדיגיטלית שלכם</td>
 </tr></table>
 </td></tr></table></td></tr>`
 }

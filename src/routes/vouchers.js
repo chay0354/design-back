@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import QRCode from 'qrcode'
-import { requireUser } from '../lib/auth.js'
+import { optionalUser, requireUser } from '../lib/auth.js'
 import { getAdmin, unwrap } from '../lib/supabaseAdmin.js'
 import { HttpError, isEmail, requireString, route } from '../lib/http.js'
 import { newVoucherCode, normalizeCode } from '../lib/codes.js'
@@ -116,9 +116,13 @@ router.get(
 
 router.post(
   '/',
-  requireUser,
+  // Gift buyers usually have no personal area: buying a voucher does not need an account (Hagar, 23.12).
+  optionalUser,
   route(async (req, res) => {
     const body = req.body || {}
+    const typedBuyerEmail = String(body.buyerEmail || '').trim().toLowerCase()
+    const buyerEmail = isEmail(typedBuyerEmail) ? typedBuyerEmail : req.user?.email || ''
+    if (!isEmail(buyerEmail)) throw new HttpError(400, 'יש למלא כתובת מייל תקינה של הרוכש')
     const packagesCount = Number.parseInt(body.packagesCount, 10)
     if (!Number.isInteger(packagesCount) || packagesCount < 1 || packagesCount > MAX_VOUCHER_PACKAGES) {
       throw new HttpError(400, 'Invalid packagesCount')
@@ -140,10 +144,11 @@ router.post(
       recipient_phone: recipientPhone.replace(/[^\d+]/g, ''),
       giver_name: requireString(body.giverName, 'giverName', { max: 120 }),
       personal_message: requireString(body.personalMessage, 'personalMessage', { max: 600, optional: true }),
-      buyer_name: requireString(body.buyerName, 'buyerName', { max: 120, optional: true }) || req.user.name,
+      buyer_name:
+        requireString(body.buyerName, 'buyerName', { max: 120, optional: true }) || req.user?.name || String(body.giverName || '').trim().slice(0, 120),
       // The buyer's email from the gift form (V15) receives the confirmation and invoice; else the account email.
-      buyer_email: (isEmail(String(body.buyerEmail || '').trim()) ? String(body.buyerEmail).trim().toLowerCase() : req.user.email),
-      buyer_user_id: req.user.id,
+      buyer_email: buyerEmail,
+      buyer_user_id: req.user?.id ?? null,
       delivery_method: deliveryMethod,
       packages_count: packagesCount,
     }
@@ -152,7 +157,7 @@ router.post(
     const payment = await charge({
       amount: price,
       description: `Petite Dreams gift voucher — ${packagesCount} package(s)`,
-      customerEmail: req.user.email,
+      customerEmail: buyerEmail,
     })
 
     const db = getAdmin()
@@ -178,8 +183,8 @@ router.post(
       await db
         .from('orders')
         .insert({
-          user_id: req.user.id,
-          email: req.user.email,
+          user_id: req.user?.id ?? null,
+          email: buyerEmail,
           kind: 'gift_voucher',
           status: 'paid',
           subtotal: price,
@@ -225,19 +230,16 @@ router.get(
 /** Buyer can retry sending the gift email (e.g. after RESEND was configured). */
 router.post(
   '/purchased/:id/resend-email',
-  requireUser,
+  optionalUser,
   route(async (req, res) => {
     if (!emailConfigured()) {
       throw new HttpError(503, 'שליחת מיילים עדיין לא הוגדרה בשרת. פנו לתמיכה.')
     }
-    const voucher = unwrap(
-      await getAdmin()
-        .from('gift_vouchers')
-        .select('*')
-        .eq('id', req.params.id)
-        .eq('buyer_user_id', req.user.id)
-        .maybeSingle(),
-    )
+    if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) throw new HttpError(404, 'Voucher not found')
+    const found = unwrap(await getAdmin().from('gift_vouchers').select('*').eq('id', req.params.id).maybeSingle())
+    // A voucher bought with an account: only that account. Bought as a guest: whoever holds its id (shown only to the
+    // buyer on the confirmation screen). Either way the email goes only to the addresses stored on the voucher.
+    const voucher = found && (found.buyer_user_id ? found.buyer_user_id === req.user?.id : true) ? found : null
     if (!voucher) throw new HttpError(404, 'Voucher not found')
     if (voucher.status === 'cancelled') throw new HttpError(409, 'השובר בוטל')
     const delivery = await deliverVoucher(voucher, {

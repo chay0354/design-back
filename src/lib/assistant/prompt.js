@@ -119,8 +119,9 @@ export function knowledgeText(gates = DEFAULT_GATES) {
   return { business, technical }
 }
 
-export function assistantPrompt({ texts = {}, page = '' } = {}) {
+export function assistantPrompt({ texts = {}, page = '', ellaOpen } = {}) {
   const gates = gatesFrom(texts)
+  if (typeof ellaOpen === 'boolean') gates.ella = ellaOpen
   const { business, technical } = knowledgeText(gates)
   const extra = String(texts['help.knowledge'] || '').trim()
   return `${RULES}

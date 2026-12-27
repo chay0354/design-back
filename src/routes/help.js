@@ -3,6 +3,9 @@ import { getAdmin } from '../lib/supabaseAdmin.js'
 import { HttpError, route } from '../lib/http.js'
 import { generateWithFallback } from '../lib/geminiModels.js'
 import { assistantPrompt, cleanReply, pageType, SUGGESTIONS } from '../lib/assistant/prompt.js'
+import { rateLimiter } from '../lib/rateLimit.js'
+import { getSetting } from '../lib/settings.js'
+import { isOpen } from '../lib/ella/ella.js'
 import { FAQ } from '../lib/helpFaq.js'
 
 /**
@@ -15,18 +18,7 @@ const router = Router()
 
 const MAX_TURNS = 16
 const MAX_CHARS = 1200
-const WINDOW_MS = 10 * 60 * 1000
-const MAX_PER_WINDOW = 30
-const hits = new Map()
-
-function limited(key) {
-  const now = Date.now()
-  const recent = (hits.get(key) || []).filter((t) => now - t < WINDOW_MS)
-  recent.push(now)
-  hits.set(key, recent)
-  if (hits.size > 5000) for (const [k, v] of hits) if (!v.some((t) => now - t < WINDOW_MS)) hits.delete(k)
-  return recent.length > MAX_PER_WINDOW
-}
+const limited = rateLimiter(30, 10 * 60 * 1000)
 
 let textsCache = { at: 0, texts: {} }
 async function siteTexts() {
@@ -53,8 +45,8 @@ export function faqText(texts = {}) {
   }).join('\n\n')
 }
 
-export function systemPrompt({ texts = {}, page = '' } = {}) {
-  return assistantPrompt({ texts, page })
+export function systemPrompt({ texts = {}, page = '', ellaOpen } = {}) {
+  return assistantPrompt({ texts, page, ellaOpen })
 }
 
 router.get(
@@ -77,10 +69,12 @@ router.post(
 
     const texts = await siteTexts()
     const page = String(req.body?.page || '').slice(0, 120)
+    // Petite Assistant says Ella is available only when she really is.
+    const ellaOpen = await getSetting('ella').then(isOpen, () => false)
     const { json } = await generateWithFallback(
       'text',
       {
-        systemInstruction: { parts: [{ text: systemPrompt({ texts, page }) }] },
+        systemInstruction: { parts: [{ text: systemPrompt({ texts, page, ellaOpen }) }] },
         contents: messages.map((m) => ({ role: m.role, parts: [{ text: m.text }] })),
         generationConfig: { temperature: 0.2 },
       },

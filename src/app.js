@@ -17,6 +17,7 @@ import cronRoutes from './routes/cron.js'
 import roomRoutes from './routes/rooms.js'
 import authRoutes from './routes/auth.js'
 import helpRoutes from './routes/help.js'
+import ellaRoutes from './routes/ella.js'
 import { isAllowedOrigin } from './lib/origins.js'
 import { aiState } from './lib/geminiModels.js'
 import { emailConfigured } from './lib/email.js'
@@ -166,6 +167,7 @@ app.use('/api/vouchers', voucherRoutes)
 app.use('/api/rooms', roomRoutes)
 app.use('/api/auth', authRoutes)
 app.use('/api/help', helpRoutes)
+app.use('/api/ella', ellaRoutes)
 app.use('/api/g', shareRouter)
 app.use('/api', trackingRoutes)
 app.use('/api/admin/google/callback', googleCallbackRoute)

@@ -33,6 +33,8 @@ export const DEFAULT_SETTINGS = {
   watched_products: [],
   // Design studio (/studio): saved products, images and notes in folders and packages.
   studio: { items: [], folders: [] },
+  // Ella: the studio's decisions on her knowledge, and whether customers may talk to her.
+  ella: { enabled: false, records: {} },
 }
 
 export async function getSetting(key) {

@@ -1,6 +1,7 @@
 import { getAdmin, unwrap } from './supabaseAdmin.js'
 import { getSetting } from './settings.js'
 import { ageGroupFor } from './ageShared.js'
+import { MAIN_WALL_GUIDE } from './guides/mainWall.js'
 
 /** The age group of a package id (e.g. dinosaurs-boy-3-5-warm-natural → 3-5). Never invented: unknown ids give none. */
 export function ageGroupOfPackage(id) {
@@ -35,5 +36,28 @@ export async function guidesFor(user) {
     // Without entitlement only the titles show (so the toolbox can say what opens with a purchase).
     guides: list.map((g) => (entitled && allowed(g) ? g : { id: g.id, title: g.title, subtitle: g.subtitle, summary: g.summary, body: '', locked: true })),
     videos: entitled && Array.isArray(videos) ? videos : [],
+    // Structured guides (live text; pictures via /api/rooms/guide-asset).
+    structured: entitled ? { 'main-wall': MAIN_WALL_GUIDE } : {},
   }
+}
+
+const GUIDE_ASSETS = { 'main-wall': /^(heart|centering|plan-0[1-6]|W0[1-8]|gallery-(C02|C03|C06|CC1|CC2))\.webp$/ }
+
+/**
+ * A private guide picture: only for an entitled account, never from a public path.
+ * Read from the private Storage bucket "guide-assets" (<guide>/<file>); a local private/ copy is used when present.
+ */
+export async function guideAsset(user, guide, file) {
+  const allowed = GUIDE_ASSETS[guide]
+  if (!allowed || !allowed.test(String(file || ''))) return null
+  const { entitled } = await guidesFor(user)
+  if (!entitled) return { forbidden: true }
+  const { join } = await import('node:path')
+  const { readFile } = await import('node:fs/promises')
+  const local = join(process.cwd(), 'private', 'guides', guide, file)
+  const fromDisk = await readFile(local).catch(() => null)
+  if (fromDisk) return { body: fromDisk }
+  const { data, error } = await getAdmin().storage.from('guide-assets').download(`${guide}/${file}`)
+  if (error || !data) return null
+  return { body: Buffer.from(await data.arrayBuffer()) }
 }

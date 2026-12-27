@@ -19,10 +19,17 @@ import {
 import { getSetting } from '../lib/settings.js'
 import { applyComposition, applyProfileRemoval, applyRoomRemoval } from '../lib/family.js'
 import { createProductReport } from '../lib/productReports.js'
-import { guidesFor } from '../lib/guideAccess.js'
+import { guidesFor, guideAsset } from '../lib/guideAccess.js'
 const router = Router()
 
 // Guides: personal area only, entitlement checked on the server (no public copy of the content).
+router.get('/guide-asset/:guide/:file', requireUser, route(async (req, res) => {
+  const asset = await guideAsset(req.user, req.params.guide, req.params.file)
+  if (!asset) throw new HttpError(404, 'Not found')
+  if (asset.forbidden) throw new HttpError(403, 'המדריך זמין לאחר רכישת חבילת עיצוב')
+  res.setHeader('Cache-Control', 'private, max-age=3600')
+  res.type('image/webp').send(asset.body)
+}))
 router.get('/guides', requireUser, route(async (req, res) => {
   res.setHeader('Cache-Control', 'private, no-store')
   res.json(await guidesFor(req.user))

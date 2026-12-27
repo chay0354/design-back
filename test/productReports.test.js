@@ -13,3 +13,9 @@ test('guide access: age group of a package id', async () => {
   assert.equal(ageGroupOfPackage('flowers-dream-garden-girl-0-2-warm-natural'), '0-2')
   assert.equal(ageGroupOfPackage('animals-boy-warm-natural'), '')
 })
+
+test('guide assets: unknown names are refused before any lookup', async () => {
+  const { guideAsset } = await import('../src/lib/guideAccess.js')
+  assert.equal(await guideAsset({ id: 'u' }, 'main-wall', '../../.env'), null)
+  assert.equal(await guideAsset({ id: 'u' }, 'other', 'W01.webp'), null)
+})

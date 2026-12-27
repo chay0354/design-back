@@ -23,7 +23,19 @@ export function signParams(params, secret) {
   return crypto.createHmac('sha256', secret).update(base, 'utf8').digest('hex').toUpperCase()
 }
 
-export async function callAliexpress(method, business, { timeoutMs = 20000 } = {}) {
+export async function callAliexpress(method, business, options = {}) {
+  // A test-status app is limited to a few calls a second: a short wait and retry, not a failure.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await callOnce(method, business, options)
+    } catch (err) {
+      if (err.code !== 'ApiCallLimit' || attempt >= 3) throw err
+      await new Promise((resolve) => setTimeout(resolve, 1200 * (attempt + 1)))
+    }
+  }
+}
+
+async function callOnce(method, business, { timeoutMs = 20000 } = {}) {
   const params = {
     app_key: process.env.ALIEXPRESS_APP_KEY,
     method,

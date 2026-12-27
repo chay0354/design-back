@@ -14,6 +14,9 @@ import { aliexpressConfigured, listAliexpressOrders, searchAliexpressProducts } 
 import { convertAllStoredLinks } from '../lib/affiliate/apply.js'
 import { inspectProducts, productGallery, storeProductImage } from '../lib/productInfo.js'
 import { cleanProductImage } from '../lib/productImageClean.js'
+import { productVariants, variantAffiliateLink, suggestProductTags } from '../lib/productVariants.js'
+import { processProductImage, pickBestImage } from '../lib/productImageProcess.js'
+import { prepareStudioItems, prepareStudioItem } from '../lib/studioPrepare.js'
 import { classifyThemeImages } from '../lib/gemini.js'
 import { suggestStyleChange } from '../lib/aiStyle.js'
 import { codeAgentConfigured, codeAgentStep, codeChangeStatus, discardCodeChange, publishCodeChange, undoCodeChange } from '../lib/codeAgent.js'
@@ -1038,6 +1041,46 @@ router.put('/studio/preferences', route(async (req, res) => {
   const preferences = studioPreferences(req.body)
   await setSetting('studio_preferences', preferences)
   res.json({ preferences })
+}))
+
+/** Variant picker: every model under a product link (AliExpress API, else the page). */
+router.post('/products/variants', route(async (req, res) => {
+  res.json(await productVariants(requireString(req.body?.url, 'url', { max: 2000 })))
+}))
+
+/** Catalog photo on white, from the supplier's own pixels (no redrawing); original kept. */
+router.post('/products/process-image', route(async (req, res) => {
+  const label = String(req.body?.label || '').slice(0, 200)
+  res.json(await processProductImage(requireString(req.body?.url, 'url', { max: 2000 }), { label }))
+}))
+
+/** The best supplier photo for a model (its own picture, else the sharpest on white). */
+router.post('/products/pick-image', route(async (req, res) => {
+  const images = (Array.isArray(req.body?.images) ? req.body.images : []).filter((u) => /^https?:\/\//.test(String(u))).slice(0, 12)
+  res.json({ image: await pickBestImage(images, { variantImage: String(req.body?.variantImage || '').slice(0, 2000) }) })
+}))
+
+/** Affiliate link to the exact model (…?sku_id=) and whether AliExpress keeps the model on redirect. */
+router.post('/products/variant-link', route(async (req, res) => {
+  res.json(await variantAffiliateLink(requireString(req.body?.url, 'url', { max: 2000 }), String(req.body?.skuId || '').replace(/\D/g, '').slice(0, 30)))
+}))
+
+/** Suggested category, styles, colors and materials for a product (editable). */
+router.post('/products/tags', route(async (req, res) => {
+  const body = req.body || {}
+  res.json(await suggestProductTags({ title: String(body.title || ''), variant: String(body.variant || ''), image: String(body.image || ''), categories: Array.isArray(body.categories) ? body.categories.map(String) : [] }))
+}))
+
+/** Background image preparation for products waiting in the review queue. */
+router.post('/studio/prepare', route(async (req, res) => {
+  res.json(await prepareStudioItems({ limit: Math.min(6, Math.max(1, Number(req.body?.limit) || 3)) }))
+}))
+
+/** One product's image again (card › "עיבוד מחדש" with the automatic choice). */
+router.post('/studio/items/:id/prepare', route(async (req, res) => {
+  const item = (await studioState()).items.find((i) => i.id === req.params.id)
+  if (!item) throw new HttpError(404, 'הפריט לא נמצא')
+  res.json({ item: await prepareStudioItem(item) })
 }))
 
 router.post(

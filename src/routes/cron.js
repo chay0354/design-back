@@ -8,6 +8,7 @@ import { checkWatchedProducts, lastFinishedRun, processRun, sendLinkReport, star
 import { getAdmin, unwrap } from '../lib/supabaseAdmin.js'
 import { getSetting, setSetting } from '../lib/settings.js'
 import { studioState } from '../lib/studio.js'
+import { prepareStudioItems } from '../lib/studioPrepare.js'
 import { readBuilder } from '../lib/designBuilder.js'
 import { recommendationReport } from '../lib/studioReport.js'
 import { sendEmail, escapeHtml, publicApiUrl, emailConfigured, siteUrl } from '../lib/email.js'
@@ -76,6 +77,15 @@ router.get(
     res.json({ done: false, remaining: result.remaining })
   }),
 )
+
+/** Daily: catalog photos for products still waiting in the studio review queue. */
+router.get('/studio-prepare', route(async (req, res) => {
+  if (!authorized(req)) {
+    res.status(401).json({ error: 'Unauthorized' })
+    return
+  }
+  res.json(await prepareStudioItems({ limit: 6, budgetMs: 100000 }))
+}))
 
 router.get('/magazine',route(async(req,res)=>{
   if(!authorized(req)){res.status(401).json({error:'Unauthorized'});return}

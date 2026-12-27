@@ -63,7 +63,7 @@ function cleanItem(input, existing = {}) {
 export async function addStudioItem(input) {
   return mutate(state => {
     const canonical = input.productKey || productKey(input.url)
-    const existing = input.kind === 'product' && canonical && state.items.find(i => i.kind === 'product' && (i.productKey === canonical || productKey(i.url) === canonical))
+    const existing = input.kind === 'product' && canonical && state.items.find(i => i.kind === 'product' && (i.productKey === canonical || (!i.facts?.skuId && productKey(i.url) === canonical)))
     if (existing) {
       const nonempty = Object.fromEntries(Object.entries(input).filter(([k,v]) => typeof v !== 'string' || v.trim()))
       delete nonempty.facts
@@ -83,7 +83,8 @@ export async function updateStudioItem(id,input) {
     const index=state.items.findIndex(i=>i.id===id)
     if(index<0)return null
     const next=cleanItem(input,state.items[index])
-    if(next.kind==='product' && next.url && state.items.some(i=>i.id!==id&&i.kind==='product'&&productKey(i.url)===productKey(next.url))) throw new HttpError(409,'המוצר כבר בספרייה')
+    // Two models of one product (different SKU) are two library items; the same model twice is a duplicate.
+    if(next.kind==='product' && next.url && state.items.some(i=>i.id!==id&&i.kind==='product'&&productKey(i.url)===productKey(next.url)&&(i.facts?.skuId||'')===(next.facts?.skuId||''))) throw new HttpError(409,'המוצר כבר בספרייה')
     state.items[index]=next
     return next
   })

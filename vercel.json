@@ -18,6 +18,10 @@
       "schedule": "0 5 * * *"
     },
     {
+      "path": "/api/cron/studio-prepare",
+      "schedule": "30 4 * * *"
+    },
+    {
       "path": "/api/cron/magazine",
       "schedule": "0 6 * * *"
     }

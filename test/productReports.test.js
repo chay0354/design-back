@@ -6,3 +6,10 @@ test('product report needs the product details', async () => {
   const r = await createProductReport({ id: 'u1', email: 'a@b.c' }, { packageId: 'p' })
   assert.equal(r.error, 'missing')
 })
+
+test('guide access: age group of a package id', async () => {
+  const { ageGroupOfPackage } = await import('../src/lib/guideAccess.js')
+  assert.equal(ageGroupOfPackage('dinosaurs-boy-3-5-warm-natural'), '3-5')
+  assert.equal(ageGroupOfPackage('flowers-dream-garden-girl-0-2-warm-natural'), '0-2')
+  assert.equal(ageGroupOfPackage('animals-boy-warm-natural'), '')
+})

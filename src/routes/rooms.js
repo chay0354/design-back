@@ -19,7 +19,14 @@ import {
 import { getSetting } from '../lib/settings.js'
 import { applyComposition, applyProfileRemoval, applyRoomRemoval } from '../lib/family.js'
 import { createProductReport } from '../lib/productReports.js'
+import { guidesFor } from '../lib/guideAccess.js'
 const router = Router()
+
+// Guides: personal area only, entitlement checked on the server (no public copy of the content).
+router.get('/guides', requireUser, route(async (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store')
+  res.json(await guidesFor(req.user))
+}))
 
 // Shopping list: "לא הצלחנו לאתר קישור חלופי" → one report to the studio per customer and item (V5 §02).
 router.post('/product-report', requireUser, route(async (req, res) => {

@@ -187,7 +187,7 @@ const MIX_MATCH_PROMPT =
 export const MAX_MIX_MATCH_PRODUCTS = 5
 
 /** Mix & match: dresses the products the client picked onto the photo of the client's own room. */
-export async function generateMixMatch({ roomImage, products, timeoutMs = 90000 }) {
+export async function generateMixMatch({ roomImage, products, wallColor, layoutNote, timeoutMs = 90000 }) {
   if (!process.env.GEMINI_API_KEY) throw new HttpError(503, 'שירות ההדמיה עדיין לא הוגדר')
   const productParts = products.flatMap((product, index) => [
     { text: `מוצר ${index + 1}${product.name ? `: ${String(product.name).slice(0, 120)}` : ''}` },
@@ -204,7 +204,13 @@ export async function generateMixMatch({ roomImage, products, timeoutMs = 90000 
             { text: 'צילום החדר המקורי של הלקוח (הבסיס לעריכה):' },
             { inlineData: roomImage },
             ...productParts,
-            { text: `הוסף לצילום החדר את ${products.length === 1 ? 'המוצר' : `כל ${products.length} המוצרים`} ושמור על החדר עצמו בדיוק כמו שהוא.` },
+            ...(wallColor
+              ? [{ text: `צבע את הקיר המרכזי של החדר (הקיר הבולט ביותר בצילום) בגוון ${String(wallColor.name || '').slice(0, 60)} ${wallColor.hex}, בגימור מט טבעי, בלי לשנות קירות אחרים. Paint only the main wall in ${wallColor.hex} (matte).` }]
+              : []),
+            ...(layoutNote
+              ? [{ text: `בקשת הלקוח לשינוי בסידור (לבצע רק את זה, בלי להמציא פריטים): ${String(layoutNote).slice(0, 400)}` }]
+              : [{ text: 'השאר את סידור החדר והרהיטים הקיימים בדיוק במקומם. Keep the existing furniture layout exactly as it is.' }]),
+            { text: products.length ? `הוסף לצילום החדר את ${products.length === 1 ? 'המוצר' : `כל ${products.length} המוצרים`} ושמור על החדר עצמו בדיוק כמו שהוא.` : 'ערוך רק את מה שהתבקש ושמור על החדר עצמו בדיוק כמו שהוא.' },
           ],
         },
       ],

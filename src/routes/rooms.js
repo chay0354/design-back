@@ -194,7 +194,10 @@ router.post(
       if (!imageUrl || products.some((p) => p.imageUrl === imageUrl)) continue
       products.push({ imageUrl: imageUrl.slice(0, 2000), name: String(item?.name || '').slice(0, 200) })
     }
-    if (products.length === 0) throw new HttpError(400, 'בחרו לפחות מוצר אחד')
+    const rawWall = req.body?.wallColor
+    const wallColor = rawWall && /^#[0-9a-f]{6}$/i.test(String(rawWall.hex || '')) ? { name: String(rawWall.name || '').slice(0, 60), hex: String(rawWall.hex) } : undefined
+    const layoutNote = typeof req.body?.layoutNote === 'string' ? req.body.layoutNote.trim().slice(0, 400) : ''
+    if (products.length === 0 && !wallColor) throw new HttpError(400, 'בחרו לפחות מוצר אחד')
     if (products.length > MAX_MIX_MATCH_PRODUCTS) throw new HttpError(400, `אפשר לבחור עד ${MAX_MIX_MATCH_PRODUCTS} מוצרים בכל פעם`)
 
     if (!user.isAdmin) {
@@ -235,12 +238,12 @@ router.post(
       const started = Date.now()
       let result
       try {
-        result = await generateMixMatch({ roomImage, products: withImages, timeoutMs: 75000 })
+        result = await generateMixMatch({ roomImage, products: withImages, wallColor, layoutNote, timeoutMs: 75000 })
       } catch (err) {
         // One more try when the model answered without an image and there is still time.
         if (!(err instanceof HttpError) || err.status !== 502 || Date.now() - started > 45000) throw err
         console.warn('mix&match retry', err.message)
-        result = await generateMixMatch({ roomImage, products: withImages, timeoutMs: 100000 - (Date.now() - started) })
+        result = await generateMixMatch({ roomImage, products: withImages, wallColor, layoutNote, timeoutMs: 100000 - (Date.now() - started) })
       }
       const extension = result.mimeType === 'image/jpeg' ? 'jpg' : result.mimeType === 'image/webp' ? 'webp' : 'png'
       const path = `${user.id}/mix/${record.id}.${extension}`
@@ -262,6 +265,21 @@ router.post(
         .eq('id', record.id)
       throw err
     }
+  }),
+)
+
+/** A saved visualization of this account, signed again (Mix & Match keeps the id, not the expiring URL). */
+router.get(
+  '/visualization/:id',
+  requireUser,
+  route(async (req, res) => {
+    const db = getAdmin()
+    const id = requireString(req.params.id, 'id', { max: 64 })
+    if (!/^[0-9a-f-]{36}$/i.test(id)) throw new HttpError(404, 'ההדמיה לא נמצאה')
+    const { data, error } = await db.from('room_visualizations').select('image_path,user_id').eq('id', id).maybeSingle()
+    if (error) throw error
+    if (!data?.image_path || data.user_id !== req.user.id) throw new HttpError(404, 'ההדמיה לא נמצאה')
+    res.set('Cache-Control', 'no-store').json({ imageUrl: await signedVisualizationUrl(db, data.image_path) })
   }),
 )
 

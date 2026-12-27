@@ -18,6 +18,7 @@ import { cleanProductImage } from '../lib/productImageClean.js'
 import { productVariants, variantAffiliateLink, suggestProductTags } from '../lib/productVariants.js'
 import { processProductImage, pickBestImage } from '../lib/productImageProcess.js'
 import { prepareStudioItems, prepareStudioItem } from '../lib/studioPrepare.js'
+import { translateQuery, rankResults } from '../lib/searchRelevance.js'
 import { classifyThemeImages } from '../lib/gemini.js'
 import { suggestStyleChange } from '../lib/aiStyle.js'
 import { codeAgentConfigured, codeAgentStep, codeChangeStatus, discardCodeChange, publishCodeChange, undoCodeChange } from '../lib/codeAgent.js'
@@ -146,7 +147,15 @@ router.post('/studio/aliexpress-search', route(async (req, res) => {
   const keywords = String(req.body?.keywords || '').trim()
   if (!keywords) throw new HttpError(400, 'יש לכתוב מה מחפשים')
   try {
-    res.json({ products: await searchAliexpressProducts(keywords, { minRating: Number(req.body?.minRating) || 0 }) })
+    // AD-05: translate the design vocabulary and keep only relevant results; say so when none are.
+    const { keywords: english, unknown } = translateQuery(keywords)
+    const raw = await searchAliexpressProducts(english || keywords, { minRating: Number(req.body?.minRating) || 0, pageSize: 50 })
+    const products = rankResults(raw, keywords).slice(0, 20)
+    res.json({
+      products,
+      searched: english || keywords,
+      note: products.length ? '' : `לא נמצאו תוצאות רלוונטיות ל״${keywords}״${unknown.length ? ' (מילים שלא תורגמו: ' + unknown.join(', ') + ')' : ''}. אפשר לנסות ניסוח אחר או להדביק קישור.`,
+    })
   } catch (e) {
     throw new HttpError(502, 'AliExpress לא החזיר תוצאות: ' + String(e?.message || '').slice(0, 120))
   }

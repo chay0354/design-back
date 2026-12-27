@@ -45,7 +45,7 @@ const GUIDE_ASSETS = { 'main-wall': /^(heart|centering|plan-0[1-6]|W0[1-8]|galle
 
 /**
  * A private guide picture: only for an entitled account, never from a public path.
- * Read from the private Storage bucket "guide-assets" (<guide>/<file>); a local private/ copy is used when present.
+ * Read from the private table guide_assets (guide, file); a local private/ copy is used when present.
  */
 export async function guideAsset(user, guide, file) {
   const allowed = GUIDE_ASSETS[guide]
@@ -57,7 +57,9 @@ export async function guideAsset(user, guide, file) {
   const local = join(process.cwd(), 'private', 'guides', guide, file)
   const fromDisk = await readFile(local).catch(() => null)
   if (fromDisk) return { body: fromDisk }
-  const { data, error } = await getAdmin().storage.from('guide-assets').download(`${guide}/${file}`)
-  if (error || !data) return null
-  return { body: Buffer.from(await data.arrayBuffer()) }
+  // Private table (RLS on, no policies): only the server's service role reads it.
+  const { data, error } = await getAdmin().from('guide_assets').select('data').eq('guide', guide).eq('file', file).maybeSingle()
+  if (error || !data?.data) return null
+  const raw = String(data.data)
+  return { body: raw.startsWith('\\x') ? Buffer.from(raw.slice(2), 'hex') : Buffer.from(raw, 'base64') }
 }

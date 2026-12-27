@@ -1,3 +1,4 @@
+import { listProductReports, markProductReport } from '../lib/productReports.js'
 import { enqueueStudioJobs, studioQueue, cancelStudioJob, runStudioJob } from '../lib/studioQueue.js'
 import { recommendationReport } from '../lib/studioReport.js'
 import { withStudioUsage, studioUsageReport } from '../lib/studioUsage.js'
@@ -1567,5 +1568,8 @@ router.post(
     res.json({ sent: result.sent, reason: result.reason || '', to })
   }),
 )
+
+router.get('/product-reports', route(async (req, res) => res.json({ reports: await listProductReports() })))
+router.post('/product-reports/:id', route(async (req, res) => res.json({ report: await markProductReport(req.params.id, req.body?.status) })))
 
 export default router

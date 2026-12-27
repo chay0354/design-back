@@ -530,7 +530,7 @@ router.post(
 
     try {
       // Sent only here, after the payment succeeded; the order id as key means it never goes out twice.
-      const email = orderConfirmationEmail({ order, items, contacts: await siteContacts() })
+      const email = orderConfirmationEmail({ order, items, lines: quote.lines, contacts: await siteContacts() })
       await sendEmail({ to: user.email, ...email, idempotencyKey: `order-confirmation:${order.id}` })
     } catch (err) {
       console.error('[orders] confirmation email failed', err)

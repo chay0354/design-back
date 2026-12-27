@@ -80,3 +80,15 @@ test('commission is a percent of the amount actually paid', () => {
   assert.equal(commissionFor(561, 10), 56.1)
   assert.equal(commissionFor(0, 10), 0)
 })
+
+test('QA-04: the confirmation email shows each server discount and the total (486 / 513 / 459)', async () => {
+  const { orderSummaryHtml } = await import('../src/lib/email.js')
+  const { quoteOrder } = await import('../src/lib/pricing.js')
+  const two = quoteOrder({ roomCount: 2, returningCustomer: true })
+  const html = orderSummaryHtml({ subtotal: two.subtotal, total: two.total }, two.lines)
+  assert.match(html, /הטבת חדר נוסף \(5%\)/)
+  assert.match(html, /הנחת חדר נוסף באותה הזמנה \(15%\)/)
+  assert.match(html, /972/)
+  const up = quoteOrder({ roomCount: 1, upgradeIndexes: [0] })
+  assert.match(orderSummaryHtml({ subtotal: up.subtotal, total: up.total }, up.lines), /עיצוב מחדש לחדר קיים \(10%\)[\s\S]*486/)
+})

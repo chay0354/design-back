@@ -18,7 +18,15 @@ import {
 
 import { getSetting } from '../lib/settings.js'
 import { applyComposition, applyProfileRemoval, applyRoomRemoval } from '../lib/family.js'
+import { createProductReport } from '../lib/productReports.js'
 const router = Router()
+
+// Shopping list: "לא הצלחנו לאתר קישור חלופי" → one report to the studio per customer and item (V5 §02).
+router.post('/product-report', requireUser, route(async (req, res) => {
+  const result = await createProductReport(req.user, req.body)
+  if (result.error) throw new HttpError(400, 'Missing product details')
+  res.json({ ok: true, duplicate: result.duplicate === true })
+}))
 
 router.get('/magazine/subscription',requireUser,route(async(req,res)=>{const row=unwrap(await getAdmin().from('magazine_subscriptions').select('subscribed').eq('user_id',req.user.id).maybeSingle());res.json({subscribed:row?.subscribed===true})}))
 router.put('/magazine/subscription',requireUser,route(async(req,res)=>{if(typeof req.body?.subscribed!=='boolean')throw new HttpError(400,'Invalid subscription');const db=getAdmin();if(req.body.subscribed&&!req.user.isAdmin){const profile=unwrap(await db.from('petite_profiles').select('purchased_packages').eq('id',req.user.id).maybeSingle());if(!profile?.purchased_packages?.length)throw new HttpError(403,'Members only')}unwrap(await db.from('magazine_subscriptions').upsert({user_id:req.user.id,subscribed:req.body.subscribed,updated_at:new Date().toISOString()},{onConflict:'user_id'}));res.json({subscribed:req.body.subscribed})}))

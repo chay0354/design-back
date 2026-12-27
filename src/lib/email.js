@@ -288,7 +288,31 @@ ${cell('visual', 'הדמיות<br>העיצוב')}${cell('list', 'רשימת קנ
 }
 
 /** After a design-package purchase (sent once per order, after payment). */
-export function orderConfirmationEmail({ order, items, contacts = { email: 'studio@petite-dreams.com', instagram: '', facebook: '' } }) {
+const DISCOUNT_LABELS = {
+  sibling: 'הנחת חדר נוסף באותה הזמנה (15%)',
+  upgrade: 'עיצוב מחדש לחדר קיים (10%)',
+  returning: 'הטבת חדר נוסף (5%)',
+  coupon: 'קוד הטבה',
+  voucher: 'שובר מתנה',
+}
+const shekel = (n) => `${Number(n || 0).toLocaleString('he-IL', { maximumFractionDigits: 2 })} ₪`
+
+/** QA-04: the payment summary in the confirmation (list price, each discount as computed on the server, total). */
+export function orderSummaryHtml(order, lines = []) {
+  if (!order || order.total == null) return ''
+  const byType = {}
+  for (const line of lines) if (line.discountType && line.discountAmount > 0) byType[line.discountType] = (byType[line.discountType] || 0) + line.discountAmount
+  const tr = (label, value, strong = false) =>
+    `<tr><td style="padding:4px 0;text-align:right;font-size:14px;color:${strong ? INK : BODY};${strong ? 'font-weight:600;' : ''}">${escapeHtml(label)}</td><td dir="ltr" style="padding:4px 0;text-align:left;font-size:14px;color:${strong ? INK : BODY};${strong ? 'font-weight:600;' : ''}">${escapeHtml(value)}</td></tr>`
+  const rows = [
+    order.subtotal != null ? tr('מחיר מחירון', shekel(order.subtotal)) : '',
+    ...Object.entries(byType).map(([type, amount]) => tr(DISCOUNT_LABELS[type] || 'הנחה', `-${shekel(amount)}`)),
+    tr('סה״כ שולם', shekel(order.total), true),
+  ].join('')
+  return row(`<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:340px;margin:0 auto;border-top:1px solid #DAD4CB;border-bottom:1px solid #DAD4CB;" data-order-summary>${rows}</table>`, 'padding:8px 0 20px;')
+}
+
+export function orderConfirmationEmail({ order, items, lines: quoteLines = [], contacts = { email: 'studio@petite-dreams.com', instagram: '', facebook: '' } }) {
   const many = items.length > 1
   const support = mailtoLink(contacts.email, `פנייה לתמיכה טכנית | הזמנה מס׳ ${order.order_number}`)
   const inner = [
@@ -302,6 +326,7 @@ export function orderConfirmationEmail({ order, items, contacts = { email: 'stud
         : 'חבילת העיצוב שלכם מוכנה ומחכה לכם באזור האישי. עכשיו אפשר להפוך את ההשראה לחדר אמיתי, שהוא כולו שלכם.'
     }</p>`, 'padding:0 0 24px;'),
     ...items.map((item) => packageCard(item, order.order_number)),
+    orderSummaryHtml(order, quoteLines),
     row(brandButton(`${siteUrl()}/account`, 'כניסה לאזור האישי ←'), 'padding:0;'),
     row(`<p style="margin:0;font-size:13px;color:${MUTED};">${many ? 'חבילות העיצוב שלכם זמינות' : 'חבילת העיצוב שלכם זמינה'} עבורכם ללא הגבלת זמן.</p>`, 'padding:12px 0 0;'),
     infoStrip(),

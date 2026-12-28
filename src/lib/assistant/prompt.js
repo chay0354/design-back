@@ -100,7 +100,7 @@ export function pageType(page = '') {
   if (/^\/gift/.test(page)) return 'gift'
   if (/^\/(questionnaire|preview|package-preview)/.test(page)) return 'questionnaire'
   if (/^\/package\//.test(page)) return 'package'
-  if (/^\/account/.test(page)) return 'design_space'
+  if (/^\/(account|room-story)/.test(page)) return 'design_space'
   if (page === '/' || page === '') return 'homepage'
   return 'other'
 }

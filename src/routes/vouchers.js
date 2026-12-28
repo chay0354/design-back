@@ -207,6 +207,7 @@ router.post(
           status: 'paid',
           subtotal: price,
           total: price,
+          payment_option: body.paymentOption === 'installments' ? 'installments' : 'full',
           payment_provider: payment.provider,
           payment_reference: payment.reference,
           purchased_voucher_id: voucher.id,

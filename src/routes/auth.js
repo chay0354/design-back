@@ -56,7 +56,11 @@ router.post(
     const listed = await admin.auth.admin.listUsers({ page: 1, perPage: 200 })
     if (listed.error) throw listed.error
     const existing = (listed.data?.users || []).find((user) => (user.email || '').toLowerCase() === email)
-    if (!existing) throw new HttpError(409, 'כתובת האימייל כבר רשומה — נסי להתחבר')
+    // Only an account that was never confirmed may be unlocked this way. Anything else is someone's working account:
+    // its password is changed only through the reset link sent to its own email.
+    if (!existing || existing.email_confirmed_at || existing.last_sign_in_at) {
+      throw new HttpError(409, 'כתובת האימייל כבר רשומה. אפשר להתחבר, או לבחור סיסמה חדשה דרך ״שכחת סיסמה?״')
+    }
 
     const updated = await admin.auth.admin.updateUserById(existing.id, {
       password,

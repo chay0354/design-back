@@ -26,6 +26,9 @@ export function kidsOf(record) {
   return record?.name ? [{ name: record.name, age: record.age, gender: record.gender, ...(record.birthDate ? { birthDate: record.birthDate } : {}) }] : []
 }
 
+/** Without a birth date an age is only true for the day it was given: keep that day when the child leaves the record. */
+const dated = (kid, record) => (kid.birthDate || kid.ageAt || !record?.purchaseDate ? kid : { ...kid, ageAt: record.purchaseDate })
+
 /** Active room records: one per room (the newest one that is not archived). */
 export function activeRooms(children) {
   const byRoom = new Map()
@@ -96,7 +99,12 @@ export function applyComposition({ children, family }, roomId, kids, now) {
     if (keys.has(key)) throw new HttpError(400, `${kid.name} מופיע/ה פעמיים`)
     keys.add(key)
   }
-  const removed = kidsOf(target).filter((k) => !kids.some((n) => sameKid(n, k)))
+  const removed = kidsOf(target).filter((k) => !kids.some((n) => sameKid(n, k))).map((k) => dated(k, target))
+  kids = kids.map((kid) => {
+    if (kid.birthDate) return kid
+    const known = activeRooms(children).flatMap((r) => kidsOf(r).map((k) => dated(k, r))).find((k) => sameKid(k, kid)) || family.find((f) => !f.removedAt && sameKid(f, kid))
+    return known?.ageAt ? { ...kid, age: known.age, ageAt: known.ageAt } : kid
+  })
   const archived = takeOutOfOtherRooms(children, kids, roomId, now)
   setKids(target, kids)
   let nextFamily = dropUnassigned(family, kids)
@@ -112,7 +120,7 @@ export function applyRoomRemoval({ children, family }, roomId, moveTo, now) {
   const rooms = activeRooms(children)
   const target = rooms.find((r) => r.roomId === roomId)
   if (!target) throw new HttpError(404, 'החדר לא נמצא')
-  const kids = kidsOf(target)
+  const kids = kidsOf(target).map((k) => dated(k, target))
   const archived = []
   archiveRecord(target, now, archived)
   target.archivedReason = 'room-removed'

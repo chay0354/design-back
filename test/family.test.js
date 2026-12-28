@@ -68,3 +68,20 @@ test('after buying a new room for a child of a shared room, the source room stay
   assert.deepEqual(kidsOf(rooms.find((r) => r.roomId === 'r1')).map((k) => k.name), ['ארד'])
   assert.deepEqual(out.archived, [])
 })
+
+test('a child without a birth date keeps the day the age was given when changing or leaving a room', () => {
+  const old = '2025-11-01T10:00:00.000Z'
+  const s = () => ({
+    children: [
+      { roomId: 'r1', name: 'ארד', roomChildren: [{ name: 'ארד', age: 4, gender: 'boy' }], purchaseDate: NOW },
+      { roomId: 'r2', name: 'מיקה', roomChildren: [{ name: 'מיקה', age: 1, gender: 'girl' }], purchaseDate: old },
+    ],
+    family: [],
+  })
+  const alone = applyRoomRemoval(s(), 'r2', null, NOW)
+  assert.equal(alone.family[0].ageAt, old)
+  const joined = applyComposition(s(), 'r1', [{ name: 'ארד', age: 4, gender: 'boy' }, { name: 'מיקה', age: 1, gender: 'girl' }], NOW)
+  assert.equal(kidsOf(activeRooms(joined.children)[0])[1].ageAt, old)
+  const back = applyComposition({ children: alone.children, family: alone.family }, 'r1', [{ name: 'ארד', age: 4 }, { name: 'מיקה', age: 1 }], NOW)
+  assert.equal(kidsOf(activeRooms(back.children)[0])[1].ageAt, old)
+})

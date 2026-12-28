@@ -141,6 +141,26 @@ router.post(
   }),
 )
 
+/** The contact details of the customer's own last order, so a returning customer is not asked for them again. */
+router.get(
+  '/contact',
+  requireUser,
+  route(async (req, res) => {
+    const { data, error } = await getAdmin()
+      .from('orders')
+      .select('*')
+      .eq('user_id', req.user.id)
+      .eq('status', 'paid')
+      .neq('phone', '')
+      .order('created_at', { ascending: false })
+      .limit(1)
+    if (error) throw error
+    const last = data?.[0]
+    res.set('Cache-Control', 'private, no-store')
+    res.json({ name: last?.customer_name || '', phone: last?.phone || '' })
+  }),
+)
+
 /**
  * The package as customers saw it when buying — the published version wins over the
  * browser copy. Products come from the theme's list (for the wall type chosen),

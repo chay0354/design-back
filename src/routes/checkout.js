@@ -1,6 +1,6 @@
 import { settleAfterPurchase } from '../lib/family.js'
 import { adjustAgeShared, resolveShoppingCategories, versionForPackageId } from '../lib/themeProducts.js'
-import { displayPalette } from '../lib/paletteDisplay.js'
+import { displayPalette, exactPalette } from '../lib/paletteDisplay.js'
 import { Router } from 'express'
 import { sealPreview, openPreview, previewSecret } from '../lib/previewLock.js'
 import { optionalUser, requireUser } from '../lib/auth.js'
@@ -198,6 +198,8 @@ async function packageSnapshots(rooms) {
     const base = original ? { ...original,
       ...(scales.get(version?.scaleId)?.colors?.length ? { colorPalette: displayPalette(version.scaleId, scales.get(version.scaleId).colors) } : {}),
       ...(render?.hero ? { heroImage: render.hero, galleryImages: render.gallery || [] } : room.packageSnapshot ? { heroImage: room.packageSnapshot.heroImage || '', galleryImages: room.packageSnapshot.galleryImages || [] } : {}),
+      // The collection's own six colours, exactly as the teaser and the package page show them.
+      ...(exactPalette(details) ? { colorPalette: details.palette } : {}),
       ...(details?.stills?.length ? { galleryImages: details.stills } : {}),
       ...(room.packageSnapshot ? { frozenRoomDetails: details || {}, frozenTeaser: media?.teasers?.[versionKey] || media?.teasers?.[version?.scaleId] || room.packageSnapshot.previewImage || '' } : {}),
     } : null

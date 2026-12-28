@@ -12,3 +12,6 @@ export const DISPLAY_SWATCHES = {
 export function displayPalette(scaleId, colors = []) {
   return DISPLAY_SWATCHES[scaleId] || colors.map((c) => c.hex).slice(0, 6)
 }
+
+/** The six colours the studio set for this exact version, when all of them are valid. */
+export const exactPalette = (details) => Array.isArray(details?.palette) && details.palette.length === 6 && details.palette.every((hex) => /^#[0-9a-f]{6}$/i.test(hex))

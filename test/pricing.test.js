@@ -90,5 +90,5 @@ test('QA-04: the confirmation email shows each server discount and the total (48
   assert.match(html, /הנחת חדר נוסף באותה הזמנה \(15%\)/)
   assert.match(html, /972/)
   const up = quoteOrder({ roomCount: 1, upgradeIndexes: [0] })
-  assert.match(orderSummaryHtml({ subtotal: up.subtotal, total: up.total }, up.lines), /עיצוב מחדש לחדר קיים \(10%\)[\s\S]*486/)
+  assert.match(orderSummaryHtml({ subtotal: up.subtotal, total: up.total }, up.lines), /חידוש חדר קיים \(10%\)[\s\S]*486/)
 })

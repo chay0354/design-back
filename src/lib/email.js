@@ -291,7 +291,7 @@ ${cell('visual', 'הדמיות<br>העיצוב')}${cell('list', 'רשימת קנ
 /** After a design-package purchase (sent once per order, after payment). */
 const DISCOUNT_LABELS = {
   sibling: 'הנחת חדר נוסף באותה הזמנה (15%)',
-  upgrade: 'עיצוב מחדש לחדר קיים (10%)',
+  upgrade: 'חידוש חדר קיים (10%)',
   returning: 'הטבת חדר נוסף (5%)',
   coupon: 'קוד הטבה',
   voucher: 'שובר מתנה',

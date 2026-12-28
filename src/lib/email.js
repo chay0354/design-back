@@ -3,6 +3,7 @@
  * Without RESEND_API_KEY emails are skipped and logged, so local development
  * and the demo site keep working.
  */
+import { voucherExpiry } from './commerce.js'
 
 export function siteUrl() {
   return (process.env.FRONTEND_URL || 'https://www.petite-dreams.com').replace(/\/$/, '')
@@ -370,6 +371,7 @@ ${String(voucher.giver_name || '').trim() ? `<p style="margin:10px 0 0;font-size
 <p dir="ltr" style="margin:2px 0 0;font-size:20px;letter-spacing:3px;color:${INK};">${escapeHtml(voucher.code)}</p>
 </td></tr></table>
 <img src="${voucherQrUrl(voucher.code)}" alt="קוד QR למימוש השובר" width="120" height="120" style="margin-top:14px;border:0;background:#FFFFFF;padding:5px;">
+${voucherValidUntil(voucher) ? `<p style="margin:8px 0 0;font-size:12px;color:${MUTED};">תוקף למימוש השובר: עד <span dir="ltr">${voucherValidUntil(voucher)}</span></p>` : ''}
 <p dir="ltr" style="margin:8px 0 0;font-size:11.5px;letter-spacing:1px;color:${MUTED};">petite-dreams.com</p>
 </td></tr></table>
 </td></tr></table>`
@@ -378,15 +380,12 @@ ${String(voucher.giver_name || '').trim() ? `<p style="margin:10px 0 0;font-size
 const GIFT_BROWN = '#7A5F44'
 const GIFT_FONT = 'Arial,Helvetica,sans-serif'
 
-/** How long a voucher can be used, from the day it was bought (the same promise the voucher itself shows). */
-export const VOUCHER_VALID_YEARS = 5
-
-/** "17.12.2031" — the last day the voucher can be used, by the date on its own record. */
-export function voucherValidUntil(createdAt) {
-  const date = createdAt ? new Date(createdAt) : new Date()
-  if (Number.isNaN(date.getTime())) return ''
+/** "17.12.2028": the last day the voucher can be used, by the date on its own record. */
+export function voucherValidUntil(voucher) {
+  const date = voucherExpiry(voucher)
+  if (!date) return ''
   const part = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', day: '2-digit', month: '2-digit', year: 'numeric' }).formatToParts(date).map((p) => [p.type, p.value]))
-  return `${part.day}.${part.month}.${Number(part.year) + VOUCHER_VALID_YEARS}`
+  return `${part.day}.${part.month}.${part.year}`
 }
 
 /** Meet Ella inside the gift emails (Gift Journey V6): the two-line mark, a divider, the role, and one sentence. */
@@ -444,7 +443,7 @@ export function voucherBuyerEmail(voucher, { orderNumber, total, shareText }, co
   const url = voucherRedeemUrl(voucher.code)
   const direct = voucher.delivery_method === 'email'
   const packages = packagesPhrase(Number(voucher.packages_count) || 1)
-  const validUntil = voucherValidUntil(voucher.created_at)
+  const validUntil = voucherValidUntil(voucher)
   const delivery = direct
     ? 'שובר המתנה נשלח למקבלי המתנה במייל. תוכלו גם לשתף אותו באופן אישי בוואטסאפ.'
     : 'שובר המתנה שלכם מוכן! תוכלו לשתף אותו בוואטסאפ או באמצעות קישור אישי, בזמן שתבחרו.'

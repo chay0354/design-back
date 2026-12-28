@@ -4,6 +4,7 @@ import { optionalUser, requireUser } from '../lib/auth.js'
 import { getAdmin, unwrap } from '../lib/supabaseAdmin.js'
 import { HttpError, isEmail, requireString, route } from '../lib/http.js'
 import { newVoucherCode, normalizeCode } from '../lib/codes.js'
+import { voucherExpiry, voucherProblem } from '../lib/commerce.js'
 import { charge } from '../lib/payments.js'
 import { MAX_VOUCHER_PACKAGES, getSetting, getVoucherPrice } from '../lib/settings.js'
 import {
@@ -16,6 +17,7 @@ import {
   voucherRecipientEmail,
   siteContacts,
   voucherRedeemUrl,
+  voucherValidUntil,
 } from '../lib/email.js'
 
 const router = Router()
@@ -35,7 +37,10 @@ export function whatsappText(voucher) {
   ]
   if (voucher.personal_message) lines.push(voucher.personal_message, '')
   lines.push('🎁 למימוש המתנה:', shareUrl(voucher.code), '', `קוד השובר: ${voucher.code}`)
-  if (voucher.giver_name) lines.push('', 'באהבה,', `${voucher.giver_name} ♡`)
+  const until = voucherValidUntil(voucher)
+  if (until) lines.push(`בתוקף עד ${until}`)
+  // The signature exactly as typed, with nothing added to it (Hagar).
+  if (voucher.giver_name) lines.push('', voucher.giver_name)
   return lines.join('\n')
 }
 
@@ -61,6 +66,8 @@ export function buyerView(voucher) {
     shareUrl: shareUrl(voucher.code),
     whatsappText: whatsappText(voucher),
     createdAt: voucher.created_at,
+    validUntil: voucherExpiry(voucher)?.toISOString() ?? null,
+    problem: voucherProblem(voucher),
   }
 }
 
@@ -72,19 +79,29 @@ export async function deliverVoucher(voucher, { orderNumber, total, resend = fal
   // One send per voucher and recipient; a resend clicked twice within a minute goes out once.
   const keyFor = (role) => (resend ? `voucher-resend:${voucher.id}:${role}:${Math.floor(Date.now() / 60000)}` : `voucher:${voucher.id}:${role}`)
 
-  // Gift email whenever a recipient address was provided (required for email delivery; optional for WhatsApp/self).
-  if (voucher.recipient_email && isEmail(voucher.recipient_email)) {
+  // Direct delivery: the gift goes to the recipients, without a price. Self delivery: nothing is sent to them.
+  const direct = voucher.delivery_method === 'email'
+  if (direct && isEmail(voucher.recipient_email)) {
     results.recipient = await sendEmail({ to: voucher.recipient_email, ...voucherRecipientEmail(voucher, template, contacts), idempotencyKey: keyFor('recipient') })
   }
 
-  if (!resend && voucher.buyer_email) {
-    results.buyer = await sendEmail({ to: voucher.buyer_email, ...voucherBuyerEmail(voucher, { orderNumber, total, shareText: whatsappText(voucher) }, contacts), idempotencyKey: keyFor('buyer') })
-  } else if (resend && voucher.buyer_email) {
-    // On resend, buyer gets the shareable gift email (useful when WhatsApp/self was chosen).
-    results.buyer = await sendEmail({ to: voucher.buyer_email, ...voucherRecipientEmail(voucher, template, contacts), idempotencyKey: keyFor('buyer') })
+  // The confirmation with the price is only for the buyer. A resend repeats the gift itself: to the recipients on
+  // direct delivery, and to the buyer (whose email carries the voucher) on self delivery.
+  if (voucher.buyer_email && (!resend || !direct)) {
+    let number = orderNumber
+    if (!number) {
+      const order = unwrap(await getAdmin().from('orders').select('order_number').eq('purchased_voucher_id', voucher.id).maybeSingle())
+      number = order?.order_number ?? ''
+    }
+    results.buyer = await sendEmail({
+      to: voucher.buyer_email,
+      ...voucherBuyerEmail(voucher, { orderNumber: number, total: total ?? Number(voucher.price_paid), shareText: whatsappText(voucher) }, contacts),
+      idempotencyKey: keyFor('buyer'),
+    })
   }
 
-  const emailed = Object.values(results).some((r) => r?.sent)
+  // The gift counts as sent only when it reached whoever should hold it.
+  const emailed = Boolean((direct ? results.recipient : results.buyer)?.sent)
   // WhatsApp/self can complete without email; pure email delivery stays pending until a send succeeds.
   if (emailed || voucher.delivery_method === 'whatsapp' || voucher.delivery_method === 'self') {
     const status = voucher.status === 'pending_send' ? 'sent' : voucher.status
@@ -140,7 +157,8 @@ router.post(
     const recipientPhone = requireString(body.recipientPhone, 'recipientPhone', { max: 30, optional: true })
     const fields = {
       recipient_names: requireString(body.recipientNames, 'recipientNames', { max: 200 }),
-      recipient_email: recipientEmail.toLowerCase(),
+      // On self delivery the gift goes to the buyer only, so an address typed before switching is not kept.
+      recipient_email: deliveryMethod === 'email' ? recipientEmail.toLowerCase() : '',
       recipient_phone: recipientPhone.replace(/[^\d+]/g, ''),
       giver_name: requireString(body.giverName, 'giverName', { max: 120 }),
       personal_message: requireString(body.personalMessage, 'personalMessage', { max: 600, optional: true }),
@@ -209,19 +227,46 @@ router.post(
   }),
 )
 
+/**
+ * A voucher bought with an account: only that account. Bought as a guest: whoever holds its id (shown only to the
+ * buyer on the confirmation screen).
+ */
+async function buyersVoucher(req) {
+  if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) return null
+  const found = unwrap(await getAdmin().from('gift_vouchers').select('*').eq('id', req.params.id).maybeSingle())
+  return found && (!found.buyer_user_id || found.buyer_user_id === req.user?.id) ? found : null
+}
+
+/** Gifts this customer started to redeem and that still hold packages: shown in the personal area. */
+router.get(
+  '/mine',
+  requireUser,
+  route(async (req, res) => {
+    const db = getAdmin()
+    const used = unwrap(await db.from('voucher_redemptions').select('voucher_id').eq('user_id', req.user.id).is('reverted_at', null))
+    const ids = [...new Set(used.map((row) => row.voucher_id))]
+    const vouchers = ids.length ? unwrap(await db.from('gift_vouchers').select('*').in('id', ids)) : []
+    res.set('Cache-Control', 'private, no-store')
+    res.json({
+      vouchers: vouchers
+        .filter((v) => !voucherProblem(v))
+        .map((v) => ({
+          code: v.code,
+          packagesCount: v.packages_count,
+          packagesRemaining: v.packages_count - v.packages_redeemed,
+          giverName: v.giver_name,
+          validUntil: voucherExpiry(v)?.toISOString() ?? null,
+        })),
+    })
+  }),
+)
+
 /** The buyer can reopen the confirmation page for vouchers they bought. */
 router.get(
   '/purchased/:id',
-  requireUser,
+  optionalUser,
   route(async (req, res) => {
-    const voucher = unwrap(
-      await getAdmin()
-        .from('gift_vouchers')
-        .select('*')
-        .eq('id', req.params.id)
-        .eq('buyer_user_id', req.user.id)
-        .maybeSingle(),
-    )
+    const voucher = await buyersVoucher(req)
     if (!voucher) throw new HttpError(404, 'Voucher not found')
     res.json({ voucher: buyerView(voucher) })
   }),
@@ -235,17 +280,12 @@ router.post(
     if (!emailConfigured()) {
       throw new HttpError(503, 'שליחת מיילים עדיין לא הוגדרה בשרת. פנו לתמיכה.')
     }
-    if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) throw new HttpError(404, 'Voucher not found')
-    const found = unwrap(await getAdmin().from('gift_vouchers').select('*').eq('id', req.params.id).maybeSingle())
-    // A voucher bought with an account: only that account. Bought as a guest: whoever holds its id (shown only to the
-    // buyer on the confirmation screen). Either way the email goes only to the addresses stored on the voucher.
-    const voucher = found && (found.buyer_user_id ? found.buyer_user_id === req.user?.id : true) ? found : null
+    // The email goes only to the addresses stored on the voucher.
+    const voucher = await buyersVoucher(req)
     if (!voucher) throw new HttpError(404, 'Voucher not found')
     if (voucher.status === 'cancelled') throw new HttpError(409, 'השובר בוטל')
     const delivery = await deliverVoucher(voucher, {
       resend: true,
-      orderNumber: voucher.code,
-      total: voucher.price_paid,
     })
     if (!delivery.emailed) {
       throw new HttpError(502, 'שליחת המייל נכשלה. נסי שוב בעוד רגע.')
@@ -259,9 +299,12 @@ router.get(
   route(async (req, res) => {
     const code = normalizeCode(req.params.code)
     if (!CODE_RE.test(code)) throw new HttpError(400, 'Invalid code')
+    // Only a voucher that was really issued (after its payment) has a QR.
+    const issued = unwrap(await getAdmin().from('gift_vouchers').select('id').eq('code', code).maybeSingle())
+    if (!issued) throw new HttpError(404, 'Voucher not found')
     const png = await QRCode.toBuffer(voucherRedeemUrl(code), {
-      width: 360,
-      margin: 1,
+      width: 480,
+      margin: 2,
       color: { dark: '#3C3834', light: '#FFFFFF' },
     })
     res.setHeader('Content-Type', 'image/png')
@@ -285,7 +328,8 @@ router.get(
       return
     }
     const remaining = voucher.packages_count - voucher.packages_redeemed
-    const reason = voucher.status === 'cancelled' ? 'cancelled' : remaining <= 0 ? 'used' : null
+    const reason = voucherProblem(voucher)
+    res.set('Cache-Control', 'no-store')
     res.json({
       valid: !reason,
       reason,
@@ -295,6 +339,7 @@ router.get(
       recipientNames: voucher.recipient_names,
       giverName: voucher.giver_name,
       personalMessage: voucher.personal_message,
+      validUntil: voucherExpiry(voucher)?.toISOString() ?? null,
     })
   }),
 )

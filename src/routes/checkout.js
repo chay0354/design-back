@@ -19,6 +19,7 @@ import {
   lookupVoucher,
   publicCoupon,
   resolveReferral,
+  voucherExpiry,
 } from '../lib/commerce.js'
 
 const router = Router()
@@ -117,7 +118,7 @@ function quoteResponse({ quote, coupon, couponError, voucher, voucherRemaining, 
     coupon: coupon ? publicCoupon(coupon) : null,
     couponError,
     voucher: voucher
-      ? { code: voucher.code, packagesRemaining: voucherRemaining, packagesCount: voucher.packages_count }
+      ? { code: voucher.code, packagesRemaining: voucherRemaining, packagesCount: voucher.packages_count, validUntil: voucherExpiry(voucher)?.toISOString() ?? null }
       : null,
     voucherError,
   }
@@ -256,28 +257,25 @@ async function upsertRoom(userId, room) {
   return { id: created.id, existed: false }
 }
 
+/** Gives packages back to a voucher. Written only over the balance that was read, so a redemption made meanwhile is never lost. */
 async function revertVoucher(voucherId, packages) {
   if (!voucherId || packages <= 0) return
   const db = getAdmin()
-  const voucher = unwrap(await db.from('gift_vouchers').select('*').eq('id', voucherId).single())
-  const redeemed = Math.max(0, voucher.packages_redeemed - packages)
-  unwrap(
-    await db
-      .from('gift_vouchers')
-      .update({
-        packages_redeemed: redeemed,
-        status:
-          voucher.status === 'cancelled'
-            ? 'cancelled'
-            : redeemed === 0
-              ? voucher.sent_at
-                ? 'sent'
-                : 'pending_send'
-              : 'partially_redeemed',
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', voucherId),
-  )
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const voucher = unwrap(await db.from('gift_vouchers').select('*').eq('id', voucherId).single())
+    const redeemed = Math.max(0, voucher.packages_redeemed - packages)
+    const status = voucher.status === 'cancelled' ? 'cancelled' : redeemed > 0 ? 'partially_redeemed' : voucher.sent_at ? 'sent' : 'pending_send'
+    const changed = unwrap(
+      await db
+        .from('gift_vouchers')
+        .update({ packages_redeemed: redeemed, status, updated_at: new Date().toISOString() })
+        .eq('id', voucherId)
+        .eq('packages_redeemed', voucher.packages_redeemed)
+        .select('id'),
+    )
+    if (changed.length) return
+  }
+  throw new Error(`Voucher ${voucherId} balance could not be restored`)
 }
 
 /** Adds the purchase to the profile the personal area reads, archiving replaced room packages. */
@@ -450,6 +448,8 @@ router.post(
       delete orderFields[column]
       orderResult = await db.from('orders').insert(orderFields).select('*').single()
     }
+    // No order was saved: the gift packages go back to the voucher.
+    if (orderResult.error) await revertVoucher(voucher?.id, voucherUsed)
     const order = unwrap(orderResult)
 
     if (voucherUsed > 0) {

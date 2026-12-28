@@ -4,10 +4,11 @@ import { voucherBuyerEmail, voucherRecipientEmail, voucherValidUntil } from '../
 
 const voucher = { code: 'PD-GIFT4827', packages_count: 1, recipient_names: 'דנה <ויובל>', giver_name: 'הגר', recipient_phone: '050-1234567', delivery_method: 'self', created_at: '2026-12-17T10:00:00Z' }
 
-test('the voucher validity date is five years after the purchase, by Israel time', () => {
-  assert.equal(voucherValidUntil('2026-12-17T10:00:00Z'), '17.12.2031')
-  assert.equal(voucherValidUntil('2026-12-31T23:00:00Z'), '01.01.2032')
-  assert.equal(voucherValidUntil('nope'), '')
+test('the validity date is the one on the voucher record, by Israel time; vouchers sold before keep five years', () => {
+  assert.equal(voucherValidUntil({ created_at: '2026-12-28T10:00:00Z', valid_until: '2028-12-28T21:59:59Z' }), '28.12.2028')
+  assert.equal(voucherValidUntil({ created_at: '2026-12-17T10:00:00Z' }), '17.12.2031')
+  assert.equal(voucherValidUntil({ created_at: '2026-12-31T23:00:00Z' }), '01.01.2032')
+  assert.equal(voucherValidUntil({ created_at: 'nope' }), '')
 })
 
 test('buyer email: approved details, delivery wording by method, escaped names, WhatsApp share', () => {

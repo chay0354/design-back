@@ -15,6 +15,7 @@ export const VOUCHER_ERRORS = {
   not_found: 'קוד השובר לא קיים',
   cancelled: 'השובר בוטל',
   used: 'השובר כבר מומש במלואו',
+  expired: 'תוקף השובר הסתיים',
 }
 
 /** Paid uses only — cancelled and refunded orders give the use back. */
@@ -43,15 +44,34 @@ export async function lookupCoupon(rawCode, now = new Date()) {
   return { coupon }
 }
 
+/** Vouchers issued before the expiry date was stored on the record keep the five years printed on them. */
+const LEGACY_VOUCHER_YEARS = 5
+
+/** The last moment a voucher can be used: the date on its own record, never a general period. */
+export function voucherExpiry(voucher) {
+  if (voucher?.valid_until) return new Date(voucher.valid_until)
+  const date = new Date(voucher?.created_at ?? NaN)
+  if (Number.isNaN(date.getTime())) return null
+  date.setUTCFullYear(date.getUTCFullYear() + LEGACY_VOUCHER_YEARS)
+  return date
+}
+
+/** Why a voucher cannot be redeemed ('cancelled' | 'used' | 'expired'), or null when it can. */
+export function voucherProblem(voucher, now = new Date()) {
+  if (voucher.status === 'cancelled') return 'cancelled'
+  if (voucher.packages_count - voucher.packages_redeemed <= 0) return 'used'
+  const expiry = voucherExpiry(voucher)
+  return expiry && expiry < now ? 'expired' : null
+}
+
 export async function lookupVoucher(rawCode) {
   const code = normalizeCode(rawCode)
   if (!code) return { error: 'not_found' }
   const voucher = unwrap(await getAdmin().from('gift_vouchers').select('*').eq('code', code).maybeSingle())
   if (!voucher) return { error: 'not_found' }
-  if (voucher.status === 'cancelled') return { error: 'cancelled', voucher }
-  const remaining = voucher.packages_count - voucher.packages_redeemed
-  if (remaining <= 0) return { error: 'used', voucher }
-  return { voucher, remaining }
+  const error = voucherProblem(voucher)
+  if (error) return { error, voucher }
+  return { voucher, remaining: voucher.packages_count - voucher.packages_redeemed }
 }
 
 /** The influencer whose referral link this visitor used in the last 30 days, if any. */

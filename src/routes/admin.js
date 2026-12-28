@@ -1544,6 +1544,12 @@ const SAMPLE_VOUCHER = {
   giver_name: 'מיכל',
   personal_message: 'מאחלת לכם המון השראה, יצירה והנאה\nבעיצוב חדר החלומות שלכם!\n\nבאהבה,',
   delivery_method: 'email',
+  // A new voucher: two years from today.
+  get valid_until() {
+    const date = new Date()
+    date.setUTCFullYear(date.getUTCFullYear() + 2)
+    return date.toISOString()
+  },
 }
 
 async function sampleEmail(kind) {

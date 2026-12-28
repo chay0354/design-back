@@ -2,6 +2,7 @@ import { getAdmin, unwrap } from './supabaseAdmin.js'
 import { getSetting } from './settings.js'
 import { ageGroupFor } from './ageShared.js'
 import { MAIN_WALL_GUIDE } from './guides/mainWall.js'
+import { CORNER_IMAGE, cornersOpen, fromBytea, readCorners } from './guides/corners.js'
 
 /** The age group of a package id (e.g. dinosaurs-boy-3-5-warm-natural → 3-5). Never invented: unknown ids give none. */
 export function ageGroupOfPackage(id) {
@@ -28,6 +29,9 @@ export async function guidesFor(user) {
     ].filter(Boolean)),
   )
   const [guides, videos] = await Promise.all([getSetting('application_guides').catch(() => []), getSetting('guide_videos').catch(() => [])])
+  // Designed Corners: only once the studio opened it; an admin sees it before that, to review it.
+  const open = entitled && (await cornersOpen())
+  const corners = entitled && (open || user.isAdmin === true) ? await readCorners() : null
   const list = Array.isArray(guides) ? guides : []
   const allowed = (g) => !Array.isArray(g?.ageGroups) || g.ageGroups.length === 0 || user.isAdmin === true || g.ageGroups.some((a) => ageGroups.includes(a))
   return {
@@ -37,11 +41,11 @@ export async function guidesFor(user) {
     guides: list.map((g) => (entitled && allowed(g) ? g : { id: g.id, title: g.title, subtitle: g.subtitle, summary: g.summary, body: '', locked: true })),
     videos: entitled && Array.isArray(videos) ? videos : [],
     // Structured guides (live text; pictures via /api/rooms/guide-asset).
-    structured: entitled ? { 'main-wall': MAIN_WALL_GUIDE } : {},
+    structured: entitled ? { 'main-wall': MAIN_WALL_GUIDE, ...(corners ? { corners: { ...corners, open } } : {}) } : {},
   }
 }
 
-const GUIDE_ASSETS = { 'main-wall': /^(heart|centering|plan-0[1-6]|W0[1-8]|gallery-(C02|C03|C06|CC1|CC2))\.webp$/ }
+const GUIDE_ASSETS = { 'main-wall': /^(heart|centering|plan-0[1-6]|W0[1-8]|gallery-(C02|C03|C06|CC1|CC2))\.webp$/, corners: CORNER_IMAGE }
 
 /**
  * A private guide picture: only for an entitled account, never from a public path.
@@ -51,7 +55,7 @@ export async function guideAsset(user, guide, file) {
   const allowed = GUIDE_ASSETS[guide]
   if (!allowed || !allowed.test(String(file || ''))) return null
   const { entitled } = await guidesFor(user)
-  if (!entitled) return { forbidden: true }
+  if (!entitled || (guide === 'corners' && user.isAdmin !== true && !(await cornersOpen()))) return { forbidden: true }
   const { join } = await import('node:path')
   const { readFile } = await import('node:fs/promises')
   const local = join(process.cwd(), 'private', 'guides', guide, file)
@@ -60,6 +64,5 @@ export async function guideAsset(user, guide, file) {
   // Private table (RLS on, no policies): only the server's service role reads it.
   const { data, error } = await getAdmin().from('guide_assets').select('data').eq('guide', guide).eq('file', file).maybeSingle()
   if (error || !data?.data) return null
-  const raw = String(data.data)
-  return { body: raw.startsWith('\\x') ? Buffer.from(raw.slice(2), 'hex') : Buffer.from(raw, 'base64') }
+  return { body: fromBytea(data.data) }
 }

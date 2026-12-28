@@ -24,6 +24,7 @@ import { suggestStyleChange } from '../lib/aiStyle.js'
 import { codeAgentConfigured, codeAgentStep, codeChangeStatus, discardCodeChange, publishCodeChange, undoCodeChange } from '../lib/codeAgent.js'
 import { askPackagesAgent, packagesContext } from '../lib/packagesAgent.js'
 import { versionForPackageId } from '../lib/themeProducts.js'
+import { cornersState, openCorners, saveCorners } from '../lib/guides/corners.js'
 import { Router } from 'express'
 import { requireAdmin } from '../lib/auth.js'
 import { getScrapingUsage, isBlockedHtml, scrapePage } from '../scraperFetch.js'
@@ -1580,5 +1581,10 @@ router.post(
 
 router.get('/product-reports', route(async (req, res) => res.json({ reports: await listProductReports() })))
 router.post('/product-reports/:id', route(async (req, res) => res.json({ report: await markProductReport(req.params.id, req.body?.status) })))
+
+// Designed Corners: one private file, reviewed by the studio before customers see it.
+router.get('/guides/corners', route(async (_req, res) => res.json(await cornersState())))
+router.post('/guides/corners', route(async (req, res) => res.json(await saveCorners(req.body))))
+router.post('/guides/corners/open', route(async (req, res) => res.json(await openCorners(req.body?.open === true))))
 
 export default router

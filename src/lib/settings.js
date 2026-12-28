@@ -33,6 +33,8 @@ export const DEFAULT_SETTINGS = {
   watched_products: [],
   // Design studio (/studio): saved products, images and notes in folders and packages.
   studio: { items: [], folders: [] },
+  // Designed Corners guide: closed until the studio reviewed the uploaded file and opened it.
+  corners_guide: { open: false, at: '' },
   // Ella: the studio's decisions on her knowledge, and whether customers may talk to her.
   ella: { enabled: false, records: {} },
 }

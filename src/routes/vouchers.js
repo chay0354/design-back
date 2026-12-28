@@ -78,7 +78,7 @@ export async function deliverVoucher(voucher, { orderNumber, total, resend = fal
   }
 
   if (!resend && voucher.buyer_email) {
-    results.buyer = await sendEmail({ to: voucher.buyer_email, ...voucherBuyerEmail(voucher, { orderNumber, total }, contacts), idempotencyKey: keyFor('buyer') })
+    results.buyer = await sendEmail({ to: voucher.buyer_email, ...voucherBuyerEmail(voucher, { orderNumber, total, shareText: whatsappText(voucher) }, contacts), idempotencyKey: keyFor('buyer') })
   } else if (resend && voucher.buyer_email) {
     // On resend, buyer gets the shareable gift email (useful when WhatsApp/self was chosen).
     results.buyer = await sendEmail({ to: voucher.buyer_email, ...voucherRecipientEmail(voucher, template, contacts), idempotencyKey: keyFor('buyer') })

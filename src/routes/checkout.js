@@ -69,10 +69,10 @@ async function ownedRoomIndexes(userId, roomIds) {
   return roomIds.flatMap((id, index) => (owned.has(id) ? [index] : []))
 }
 
-/** A customer who already has a paid package gets the returning-customer rate on a real additional room. */
+/** A customer who already has a paid package (buying a gift voucher is not one) gets the returning-customer rate on a real additional room. */
 async function isReturningCustomer(userId) {
   if (!userId) return false
-  const { count } = await getAdmin().from('orders').select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('status', 'paid')
+  const { count } = await getAdmin().from('orders').select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('status', 'paid').eq('kind', 'packages')
   return (count || 0) > 0
 }
 

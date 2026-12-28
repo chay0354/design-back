@@ -1,4 +1,4 @@
-import { settleAfterPurchase } from '../lib/family.js'
+import { ageFromBirthDate, settleAfterPurchase } from '../lib/family.js'
 import { adjustAgeShared, resolveShoppingCategories, versionForPackageId } from '../lib/themeProducts.js'
 import { displayPalette, exactPalette } from '../lib/paletteDisplay.js'
 import { Router } from 'express'
@@ -29,11 +29,13 @@ const GENDERS = new Set(['boy', 'girl', 'unisex'])
 const AGE_GROUPS = new Set(['0-2', '3-5', '6-10', '11-17'])
 
 function cleanChild(child) {
-  const age = Number(child?.age)
+  const birthDate = (ageFromBirthDate(child?.birthDate) ?? 99) <= 18 ? child.birthDate : ''
+  const age = birthDate ? ageFromBirthDate(birthDate) : Number(child?.age)
   return {
     name: requireString(child?.name, 'child name', { max: 60 }),
     age: Number.isFinite(age) && age >= 0 && age <= 18 ? Math.round(age) : 0,
     gender: GENDERS.has(child?.gender) ? child.gender : '',
+    ...(birthDate ? { birthDate } : {}),
   }
 }
 
@@ -282,9 +284,14 @@ async function revertVoucher(voucherId, packages) {
 
 /** Adds the purchase to the profile the personal area reads, archiving replaced room packages. */
 async function recordOnProfile(userId, entries) {
+  // A change made meanwhile in My Family (another tab or phone) is read again and never overwritten.
+  for (let attempt = 0; attempt < 5; attempt += 1) if (await tryRecordOnProfile(userId, entries)) return
+  throw new Error(`Purchase could not be recorded on profile ${userId}`)
+}
+async function tryRecordOnProfile(userId, entries) {
   const db = getAdmin()
   const profile = unwrap(
-    await db.from('petite_profiles').select('purchased_packages, children, family').eq('id', userId).single(),
+    await db.from('petite_profiles').select('purchased_packages, children, family, updated_at').eq('id', userId).single(),
   )
   const purchased = new Set(profile.purchased_packages || [])
   const children = Array.isArray(profile.children) ? [...profile.children] : []
@@ -316,16 +323,16 @@ async function recordOnProfile(userId, entries) {
   // My Family: a child who got a new room leaves the shared room it came from (that room stays active
   // with the others) and the "no active room" list. Only after the payment succeeded.
   const settled = settleAfterPurchase({ children, family: Array.isArray(profile.family) ? profile.family : [] }, newRecords, now)
+  const write = db
+    .from('petite_profiles')
+    .update({ purchased_packages: [...purchased], children, family: settled.family, updated_at: now })
+    .eq('id', userId)
+  const saved = unwrap(await (profile.updated_at ? write.eq('updated_at', profile.updated_at) : write).select('id'))
+  if (!saved.length) return false
   if (settled.archived.length) {
-    await db.from('order_items').update({ archived_at: now }).eq('user_id', userId).in('id', settled.archived).is('archived_at', null)
+    unwrap(await db.from('order_items').update({ archived_at: now }).eq('user_id', userId).in('id', settled.archived).is('archived_at', null))
   }
-
-  unwrap(
-    await db
-      .from('petite_profiles')
-      .update({ purchased_packages: [...purchased], children, family: settled.family, updated_at: now })
-      .eq('id', userId),
-  )
+  return true
 }
 
 /** An Israeli mobile number as 05XXXXXXXX; '' when none was given, null when it is not valid. */

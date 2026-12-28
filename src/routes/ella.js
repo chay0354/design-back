@@ -4,8 +4,9 @@ import { getAdmin, unwrap } from '../lib/supabaseAdmin.js'
 import { HttpError, route } from '../lib/http.js'
 import { generateWithFallback } from '../lib/geminiModels.js'
 import { getSetting, setSetting } from '../lib/settings.js'
+import { ageToday, kidsOf } from '../lib/family.js'
 import { rateLimiter } from '../lib/rateLimit.js'
-import { cleanEllaReply, decide, ellaPrompt, isOpen, knowledge, missingCore, roomLinks } from '../lib/ella/ella.js'
+import { cleanEllaReply, decide, ellaPrompt, isOpen, knowledge, missingCore, roomLinks, savedChoices } from '../lib/ella/ella.js'
 
 /**
  * Ella — the design companion inside the personal area. Separate from Petite Assistant.
@@ -21,12 +22,19 @@ async function ownRooms(user) {
   const db = getAdmin()
   const [items, profile] = await Promise.all([
     db.from('order_items').select(COLUMNS).eq('user_id', user.id).is('archived_at', null).order('created_at', { ascending: false }).then(unwrap),
-    db.from('petite_profiles').select('purchased_packages').eq('id', user.id).maybeSingle().then(unwrap),
+    db.from('petite_profiles').select('purchased_packages, children').eq('id', user.id).maybeSingle().then(unwrap),
   ])
   const owned = new Set(Array.isArray(profile?.purchased_packages) ? profile.purchased_packages : [])
-  return (items || []).filter((x) => user.isAdmin || owned.has(x.package_id))
+  // Who lives in the room today comes from My Family, not from the day of the purchase.
+  const records = Array.isArray(profile?.children) ? profile.children : []
+  return (items || [])
+    .filter((x) => user.isAdmin || owned.has(x.package_id))
+    .map((x) => {
+      const record = records.find((c) => c.orderItemId === x.id)
+      return { ...x, kids: record ? kidsOf(record).map((k) => ({ name: k.name, age: ageToday(k, record.purchaseDate) })) : (x.children || []).map((c) => ({ name: c?.name, age: ageToday(c || {}, x.created_at) })) }
+    })
 }
-const publicRoom = (x) => ({ id: x.id, name: x.package_snapshot?.name || x.package_name || x.theme || '', children: (x.children || []).map((c) => c?.name).filter(Boolean) })
+const publicRoom = (x) => ({ id: x.id, name: x.package_snapshot?.name || x.package_name || x.theme || '', children: x.kids.map((c) => c.name).filter(Boolean) })
 const state = async () => (await getSetting('ella')) || {}
 
 router.get('/status', requireUser, route(async (req, res) => {
@@ -52,10 +60,12 @@ router.post('/chat', requireUser, route(async (req, res) => {
   const room = asked ? rooms.find((x) => x.id === asked) : rooms.length === 1 ? rooms[0] : null
   if (asked && !room) throw new HttpError(403, 'החדר לא נמצא בחשבון שלכם')
   if (!room && rooms.length > 1 && !preview) throw new HttpError(400, 'נא לבחור על איזה חדר מדברים')
+  const workspace = room ? unwrap(await getAdmin().from('room_workspace').select('kind, payload').eq('user_id', req.user.id).eq('room_key', room.id).in('kind', ['basket', 'mix'])) : []
+  const live = room ? { kids: room.kids, choices: savedChoices(room, workspace || []) } : {}
   const { json } = await generateWithFallback(
     'text',
     {
-      systemInstruction: { parts: [{ text: ellaPrompt({ state: current, item: room, preview }) }] },
+      systemInstruction: { parts: [{ text: ellaPrompt({ state: current, item: room, live, preview }) }] },
       contents: messages.map((m) => ({ role: m.role, parts: [{ text: m.text }] })),
       generationConfig: { temperature: 0.3 },
     },

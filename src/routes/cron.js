@@ -1,3 +1,4 @@
+import { agesToday } from '../lib/family.js'
 import { runStudioJob } from '../lib/studioQueue.js'
 import { getAiSettings, generateDesignVariant } from '../lib/aiDesign.js'
 import { withStudioUsage } from '../lib/studioUsage.js'
@@ -100,9 +101,9 @@ router.get('/magazine',route(async(req,res)=>{
   let sent=0,failed=0
   for(const sub of subscriptions){
     if(sent+failed>=30)break
-    const profile=unwrap(await db.from('petite_profiles').select('email,children,purchased_packages').eq('id',sub.user_id).maybeSingle())
+    const profile=unwrap(await db.from('petite_profiles').select('email,children,family,purchased_packages').eq('id',sub.user_id).maybeSingle())
     if(!profile?.email||!profile.purchased_packages?.length)continue
-    const ages=(profile.children||[]).flatMap(c=>c.roomChildren?.length?c.roomChildren.map(k=>k.age):[c.age]).filter(Number.isFinite)
+    const ages=agesToday(profile)
     for(const a of articles){
       if(sent+failed>=30)break
       if((a.minAge!=null||a.maxAge!=null)&&!ages.some(age=>(a.minAge==null||age>=a.minAge)&&(a.maxAge==null||age<=a.maxAge)))continue

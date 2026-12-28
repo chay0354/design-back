@@ -17,7 +17,7 @@ import {
 } from '../lib/roomVisualizer.js'
 
 import { getSetting } from '../lib/settings.js'
-import { applyComposition, applyProfileRemoval, applyRoomRemoval } from '../lib/family.js'
+import { ageFromBirthDate, agesToday, applyArchive, applyComposition, applyProfileRemoval, applyProfileReturn, applyRestore, applyRoomRemoval } from '../lib/family.js'
 import { createProductReport } from '../lib/productReports.js'
 import { guidesFor, guideAsset } from '../lib/guideAccess.js'
 const router = Router()
@@ -49,9 +49,9 @@ router.post('/magazine/unsubscribe',route(async(req,res)=>{const token=String(re
 
 router.get('/magazine', requireUser, route(async (req,res)=>{
   const db=getAdmin()
-  const profile=unwrap(await db.from('petite_profiles').select('children,purchased_packages').eq('id',req.user.id).maybeSingle())
+  const profile=unwrap(await db.from('petite_profiles').select('children,family,purchased_packages').eq('id',req.user.id).maybeSingle())
   if(!req.user.isAdmin&&!profile?.purchased_packages?.length) throw new HttpError(403,'Members only')
-  const ages=(profile?.children||[]).flatMap(c=>c.roomChildren?.length?c.roomChildren.map(k=>k.age):[c.age]).filter(Number.isFinite)
+  const ages=agesToday(profile||{})
   const articles=(await getSetting('magazine_articles'))||[]
   const now=Date.now()
   const published=articles.filter(a=>a.status!=='draft'&&a.publishAt&&new Date(a.publishAt).getTime()<=now&&(a.minAge==null&&a.maxAge==null||ages.some(age=>(a.minAge==null||age>=a.minAge)&&(a.maxAge==null||age<=a.maxAge)))).sort((a,b)=>Date.parse(b.publishAt)-Date.parse(a.publishAt))
@@ -318,16 +318,7 @@ router.get(
 )
 
 /** Whole years between a YYYY-MM-DD birth date and today; null when the date is missing, malformed or in the future. */
-export function ageFromBirthDate(value, today = new Date()) {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null
-  const [y, m, d] = value.split('-').map(Number)
-  const born = new Date(Date.UTC(y, m - 1, d))
-  if (born.getUTCFullYear() !== y || born.getUTCMonth() !== m - 1 || born.getUTCDate() !== d) return null
-  if (born.getTime() > today.getTime()) return null
-  let age = today.getUTCFullYear() - y
-  if (today.getUTCMonth() + 1 < m || (today.getUTCMonth() + 1 === m && today.getUTCDate() < d)) age -= 1
-  return age
-}
+export { ageFromBirthDate }
 
 export function cleanAllocationChild(raw, index) {
   const name = String(raw?.name || '').trim()
@@ -409,7 +400,17 @@ async function changeFamily(userId, change) {
   if (result.archived?.length) {
     unwrap(await db.from('order_items').update({ archived_at: now }).eq('user_id', userId).in('id', result.archived).is('archived_at', null))
   }
+  if (result.restored) {
+    unwrap(await db.from('order_items').update({ archived_at: null, replaced_by_item_id: null }).eq('user_id', userId).eq('id', result.restored))
+    if (result.archived?.length) unwrap(await db.from('order_items').update({ replaced_by_item_id: result.restored }).eq('user_id', userId).in('id', result.archived))
+  }
   return { children: result.children, family: result.family }
+}
+
+/** The purchase must belong to this customer and to exactly this room. */
+async function ownItem(userId, roomId, orderItemId) {
+  const item = unwrap(await getAdmin().from('order_items').select('id, room_id').eq('id', orderItemId).eq('user_id', userId).maybeSingle())
+  if (!item || item.room_id !== roomId) throw new HttpError(404, 'החבילה לא נמצאה בחדר הזה')
 }
 
 /** Removes a child with no active room from active management (never deletes history). */
@@ -419,6 +420,17 @@ router.post(
   route(async (req, res) => {
     const kid = cleanAllocationChild(req.body?.child, 0)
     const out = await changeFamily(req.user.id, (state, now) => applyProfileRemoval(state, kid, now))
+    res.json({ ok: true, family: out.family })
+  }),
+)
+
+/** Brings a removed profile back to active management. */
+router.post(
+  '/family/return-profile',
+  requireUser,
+  route(async (req, res) => {
+    const kid = cleanAllocationChild(req.body?.child, 0)
+    const out = await changeFamily(req.user.id, (state, now) => applyProfileReturn(state, kid, now))
     res.json({ ok: true, family: out.family })
   }),
 )
@@ -448,89 +460,29 @@ router.post(
   }),
 )
 
-/**
- * Brings an archived package back as the room's current package.
- * The package that was current moves to the archive, so nothing is ever lost.
- */
+/** Brings an already bought design back as the room's current one. Free of charge; the current design moves to the archive. */
 router.post(
   '/:roomId/restore',
   requireUser,
   route(async (req, res) => {
-    const db = getAdmin()
-    const userId = req.user.id
-    const roomId = req.params.roomId
+    const roomId = requireString(req.params.roomId, 'roomId', { max: 60 })
     const orderItemId = requireString(req.body?.orderItemId, 'orderItemId', { max: 60 })
-
-    const restored = unwrap(
-      await db
-        .from('order_items')
-        .select('id, room_id, archived_at')
-        .eq('id', orderItemId)
-        .eq('user_id', userId)
-        .maybeSingle(),
-    )
-    if (!restored || restored.room_id !== roomId) throw new HttpError(404, 'Package not found for this room')
-    if (!restored.archived_at) {
-      res.json({ ok: true, unchanged: true })
-      return
-    }
-
-    const now = new Date().toISOString()
-    unwrap(
-      await db
-        .from('order_items')
-        .update({ archived_at: now, replaced_by_item_id: restored.id })
-        .eq('room_id', roomId)
-        .eq('user_id', userId)
-        .is('archived_at', null),
-    )
-    unwrap(
-      await db.from('order_items').update({ archived_at: null, replaced_by_item_id: null }).eq('id', restored.id),
-    )
-
-    const profile = unwrap(await db.from('petite_profiles').select('children').eq('id', userId).single())
-    const children = (Array.isArray(profile.children) ? profile.children : []).map((child) => {
-      if (child.roomId !== roomId) return child
-      if (child.orderItemId === restored.id) {
-        const { archivedAt: _archivedAt, ...active } = child
-        return active
-      }
-      return child.archivedAt ? child : { ...child, archivedAt: now }
-    })
-    unwrap(await db.from('petite_profiles').update({ children, updated_at: now }).eq('id', userId))
-
-    res.json({ ok: true })
+    await ownItem(req.user.id, roomId, orderItemId)
+    const out = await changeFamily(req.user.id, (state, now) => applyRestore(state, roomId, orderItemId, now))
+    res.json({ ok: true, children: out.children, family: out.family })
   }),
 )
 
-/**
- * The customer moves the current design of a room to the archive (after confirming).
- * Nothing is deleted: the purchase, its content and the room's story stay and can be restored.
- */
+/** Moves the current design of exactly this room to the archive (after confirming). Nothing is deleted; it can be restored. */
 router.post(
   '/:roomId/archive',
   requireUser,
   route(async (req, res) => {
-    const db = getAdmin()
-    const userId = req.user.id
-    const roomId = req.params.roomId
+    const roomId = requireString(req.params.roomId, 'roomId', { max: 60 })
     const orderItemId = requireString(req.body?.orderItemId, 'orderItemId', { max: 60 })
-    const item = unwrap(
-      await db.from('order_items').select('id, room_id, archived_at').eq('id', orderItemId).eq('user_id', userId).maybeSingle(),
-    )
-    if (!item || item.room_id !== roomId) throw new HttpError(404, 'Package not found for this room')
-    if (item.archived_at) {
-      res.json({ ok: true, unchanged: true })
-      return
-    }
-    const now = new Date().toISOString()
-    unwrap(await db.from('order_items').update({ archived_at: now }).eq('id', item.id).eq('user_id', userId))
-    const profile = unwrap(await db.from('petite_profiles').select('children').eq('id', userId).single())
-    const children = (Array.isArray(profile.children) ? profile.children : []).map((child) =>
-      child.roomId === roomId && child.orderItemId === item.id && !child.archivedAt ? { ...child, archivedAt: now } : child,
-    )
-    unwrap(await db.from('petite_profiles').update({ children, updated_at: now }).eq('id', userId))
-    res.json({ ok: true, archivedAt: now })
+    await ownItem(req.user.id, roomId, orderItemId)
+    const out = await changeFamily(req.user.id, (state, now) => applyArchive(state, roomId, orderItemId, now))
+    res.json({ ok: true, children: out.children, family: out.family })
   }),
 )
 

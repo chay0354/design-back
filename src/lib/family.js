@@ -40,7 +40,9 @@ export function activeRooms(children) {
   return [...byRoom.values()]
 }
 
+/** Changes who lives in the room. Who it was bought for, and their ages that day, is kept once and never changes. */
 function setKids(record, kids) {
+  record.purchasedFor ||= kidsOf(record).map((k) => ({ ...k }))
   record.roomChildren = kids
   record.name = kids.map((k) => k.name).join(' ו')
   if (kids[0]) {
@@ -64,8 +66,58 @@ function addUnassigned(family, kids, now) {
     else family.push({ ...kid, unassignedAt: now })
   }
 }
+/** A child with an active room is on no other list, also when the profile was once removed from active management. */
 function dropUnassigned(family, kids) {
-  return family.filter((f) => f.removedAt || !kids.some((k) => sameKid(f, k)))
+  return family.filter((f) => !kids.some((k) => sameKid(f, k)))
+}
+const inOtherRoom = (children, roomId, kid) => activeRooms(children).some((r) => r.roomId !== roomId && kidsOf(r).some((k) => sameKid(k, kid)))
+
+/** The records of one purchase in its room (older purchases kept one record per child). */
+function recordsOf(children, roomId, orderItemId) {
+  const records = children.filter((c) => c.roomId === roomId && c.orderItemId === orderItemId)
+  if (!records.length) throw new HttpError(404, 'החבילה לא נמצאה בחדר הזה')
+  return records
+}
+
+/**
+ * Moves the design of exactly one room to the archive. Its children stay in My Family (without an active room),
+ * and no other room or purchase is touched.
+ */
+export function applyArchive({ children, family }, roomId, orderItemId, now) {
+  const kids = []
+  for (const record of recordsOf(children, roomId, orderItemId)) {
+    if (!record.archivedAt) record.archivedAt = now
+    kids.push(...kidsOf(record).map((k) => dated(k, record)))
+  }
+  const next = [...family]
+  if (!activeRooms(children).some((r) => r.roomId === roomId)) addUnassigned(next, kids.filter((k) => !inOtherRoom(children, roomId, k) && !next.some((f) => f.removedAt && sameKid(f, k))), now)
+  return { children, family: next, archived: [orderItemId] }
+}
+
+/**
+ * Brings an already bought design back as the room's current one, with no new purchase. The design that was current moves
+ * to the archive. The children are the ones who live in the room today, not the ones it was once bought for.
+ */
+export function applyRestore({ children, family }, roomId, orderItemId, now) {
+  const targets = recordsOf(children, roomId, orderItemId)
+  if (targets.every((r) => !r.archivedAt)) return { children, family, archived: [], restored: orderItemId }
+  const inRoom = children.filter((c) => c.roomId === roomId)
+  const current = inRoom.filter((c) => !c.archivedAt && c.orderItemId !== orderItemId)
+  const latest = current.length ? current : [inRoom.reduce((a, b) => (String(b.archivedAt || '') > String(a.archivedAt || '') ? b : a))]
+  const kids = []
+  for (const record of latest) for (const kid of kidsOf(record)) if (!kids.some((k) => sameKid(k, kid)) && !inOtherRoom(children, roomId, kid)) kids.push(dated(kid, record))
+  if (!kids.length) throw new HttpError(409, 'הילדים של החדר הזה משויכים כרגע לחדר אחר. אפשר להסיר את השיוך ב״עדכון הרכב החדר״, ואז להחזיר את החבילה.')
+  const archived = []
+  for (const record of current) {
+    record.archivedAt = now
+    if (record.orderItemId) archived.push(record.orderItemId)
+  }
+  for (const record of targets) {
+    delete record.archivedAt
+    delete record.archivedReason
+  }
+  if (targets.length === 1) setKids(targets[0], kids)
+  return { children, family: dropUnassigned(family, kids), archived, restored: orderItemId }
 }
 
 /**
@@ -149,13 +201,67 @@ export function applyProfileRemoval({ children, family }, kid, now) {
   return { children, family }
 }
 
+/** Brings a removed profile back to active management; it waits without an active room until one is chosen. */
+export function applyProfileReturn({ children, family }, kid, now) {
+  const entry = family.find((f) => f.removedAt && sameKid(f, kid))
+  if (!entry) throw new HttpError(404, 'הפרופיל לא נמצא')
+  if (activeRooms(children).some((r) => kidsOf(r).some((k) => sameKid(k, entry))) || family.some((f) => !f.removedAt && sameKid(f, entry))) {
+    return { children, family: family.filter((f) => f !== entry) }
+  }
+  delete entry.removedAt
+  entry.unassignedAt = now
+  return { children, family }
+}
+
+/** Whole years from a YYYY-MM-DD birth date, or null when it is missing or not a real past day. */
+export function ageFromBirthDate(value, today = new Date()) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null
+  const [y, m, d] = value.split('-').map(Number)
+  const born = new Date(Date.UTC(y, m - 1, d))
+  if (born.getUTCFullYear() !== y || born.getUTCMonth() !== m - 1 || born.getUTCDate() !== d) return null
+  if (born.getTime() > today.getTime()) return null
+  let age = today.getUTCFullYear() - y
+  if (today.getUTCMonth() + 1 < m || (today.getUTCMonth() + 1 === m && today.getUTCDate() < d)) age -= 1
+  return age
+}
+
+/** One child's age today; `iso` is the day the age was given when the child has no date of its own. */
+export function ageToday(kid, iso, today = new Date()) {
+  const years = (from) => {
+    const at = new Date(from)
+    return Number.isNaN(at.getTime()) ? 0 : Math.max(0, (today.getTime() - at.getTime()) / (365.25 * 24 * 60 * 60 * 1000))
+  }
+  return ageFromBirthDate(kid.birthDate, today) ?? Math.floor(Number(kid.age) + years(kid.ageAt || iso))
+}
+
+/** Today's age of every child in active management: a birth date wins, otherwise the years since the age was given. */
+export function agesToday({ children = [], family = [] }, today = new Date()) {
+  const known = []
+  const add = (kid, iso) => {
+    if (known.some((k) => sameKid(k, kid)) || family.some((f) => f.removedAt && sameKid(f, kid))) return
+    const age = ageToday(kid, iso, today)
+    if (Number.isFinite(age)) known.push({ name: kid.name, birthDate: kid.birthDate, age })
+  }
+  for (const record of [...activeRooms(children), ...[...children].reverse()]) for (const kid of kidsOf(record)) add(kid, record.purchaseDate)
+  for (const kid of family) if (!kid.removedAt) add(kid, kid.unassignedAt)
+  return known.map((k) => k.age)
+}
+
 /**
  * After a purchase: the new room's kids leave any other active room (a split from a shared room)
  * and the unassigned list. Called with the profile after the new records were pushed.
  */
 export function settleAfterPurchase({ children, family }, newRecords, now) {
   const archived = []
+  const known = [...children.filter((c) => !newRecords.includes(c)).flatMap(kidsOf), ...family].filter((k) => k.birthDate)
   for (const record of newRecords) {
+    // The questionnaire asks for an age only: a birth date the family already gave stays with the child.
+    if (record.roomChildren) {
+      record.roomChildren = record.roomChildren.map((kid) => {
+        const same = kid.birthDate ? null : known.find((k) => sameKid(k, kid) && Math.abs(ageToday(k, now, new Date(now)) - kid.age) <= 1)
+        return same ? { ...kid, birthDate: same.birthDate } : kid
+      })
+    }
     archived.push(...takeOutOfOtherRooms(children, kidsOf(record), record.roomId, now))
     family = dropUnassigned(family, kidsOf(record))
   }

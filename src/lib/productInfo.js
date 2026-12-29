@@ -3,7 +3,7 @@ import crypto from 'node:crypto'
 import { geminiConfigured, geminiJson } from './gemini.js'
 import { getAdmin } from './supabaseAdmin.js'
 import sharp from 'sharp'
-import { extractProductFacts } from './productFacts.js'
+import { extractProductFacts, lightingSpec } from './productFacts.js'
 
 /**
  * Product details from a shop link (admin › "הדבקת לינקים"): name, image, price,
@@ -75,9 +75,10 @@ export function parseProductHtml(html, url) {
   const dims = [...html.matchAll(/"attrName"\s*:\s*"([^"]{1,40})"\s*,\s*"attrValue"\s*:\s*"([^"]{1,80})"/g)]
     .filter((m) => /size|dimension|measure|length|width|height|depth|diameter|מיד/i.test(m[1]))
     .map((m) => `${decode(m[1])}: ${decode(m[2])}`)
+  const lighting = lightingSpec([...html.matchAll(/"attrName"\s*:\s*"([^"]{1,40})"\s*,\s*"attrValue"\s*:\s*"([^"]{1,80})"/g)].map((m) => [decode(m[1]), decode(m[2])]))
   const dimensions = [...new Set(dims)].slice(0,4).join(' · ')
   return {
-    facts: {...structured.facts, originalTitle:title, currency, dimensions, variants:variants.join(' · '), availability:structured.facts.availability || (soldOut?'out':'')},
+    facts: {...lighting, ...structured.facts, originalTitle:title, currency, dimensions, variants:variants.join(' · '), availability:structured.facts.availability || (soldOut?'out':'')},
     variants,
     dimensions,
     title: title.slice(0, 300),

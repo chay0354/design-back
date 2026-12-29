@@ -5,6 +5,19 @@ function nodes(v) {
   if (!v || typeof v !== 'object') return []
   return Array.isArray(v) ? v.flatMap(nodes) : [v,...nodes(v['@graph']),...nodes(v.mainEntity)]
 }
+// Electrical specification exactly as the supplier lists it. Suitability for Israel is never derived here: the studio confirms it.
+export function lightingSpec(pairs) {
+  const out={}
+  for (const [rawName,rawValue] of pairs) {
+    const name=string(rawName).toLowerCase(), value=string(rawValue).slice(0,80)
+    if(!value)continue
+    if(/^(rated |input |working )?voltage( range)?$|^מתח$/.test(name)&&/\d/.test(value))out.voltage||=value
+    else if(/^(rated |working )?frequency$|^תדר$/.test(name)&&/\d/.test(value))out.frequency||=value
+    else if(/^(base type|bulb base( type)?|lamp base|holder type|lamp holder|socket type|plug type|plugs type|power source|סוג (בית מנורה|תושבת|חיבור|תקע))$/.test(name))out.connector=[out.connector,value].filter(Boolean).join(', ').slice(0,120)
+    else if(/^(colou?r temperature|light temperature|emitting colou?r|טמפרטורת (צבע|אור))$/.test(name))out.colorTemp||=value
+  }
+  return out
+}
 export function extractProductFacts(html, url) {
   const records=[]
   for (const match of html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
@@ -43,6 +56,7 @@ export function extractProductFacts(html, url) {
     if(/^(pack quantity|quantity per pack|כמות באריזה)$/.test(name))facts.pack=v
     if(/^(material|חומר)$/.test(name))facts.material=v
   }
+  Object.assign(facts, lightingSpec(asArray(product.additionalProperty).map(p=>[p.name, p.value])))
   const image=asArray(product.image).map(v=>typeof v==='object'?v.url:v).find(v=>typeof v==='string'&&/^https?:\/\//i.test(v)) || ''
   return {facts, title:string(product.name), image, price:string(exact.price), currency:string(exact.priceCurrency), available:facts.availability==='out'?false:facts.availability==='in'?true:null}
 }

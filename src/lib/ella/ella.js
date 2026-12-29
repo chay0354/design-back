@@ -81,7 +81,7 @@ export function roomContext(item, live = {}) {
     lines.push(`## ${clip(group.category, 80)}`)
     for (const x of (group.items || []).filter((i) => !i.hidden).slice(0, 40)) {
       const link = /^https?:\/\//.test(String(x.link || '')) ? ` [קישור](${x.link})` : ''
-      lines.push(`- ${clip(x.name, 160)}${x.price ? ` | מחיר: ${clip(x.price, 40)}` : ' | מחיר: לא רשום'}${x.notes ? ` | ${clip(x.notes, 160)}` : ''}${link}`)
+      lines.push(`- ${clip(x.name, 160)}${x.price ? ` | מחיר: ${clip(x.price, 40)}` : ' | מחיר: לא רשום'}${x.notes ? ` | ${clip(x.notes, 320)}` : ''}${link}`)
       const others = (x.alternatives || []).filter((o) => o?.name).slice(0, 2)
       if (others.length) lines.push(`  חלופות שאצר הסטודיו לפריט הזה: ${others.map((o) => clip(o.name, 160)).join(' | ')}`)
     }

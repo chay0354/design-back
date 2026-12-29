@@ -8,8 +8,12 @@ import { HttpError } from './http.js'
  */
 const API = 'https://api.openai.com/v1/chat/completions'
 
-export const OPENAI_TEXT_MODELS = ['gpt-5-mini', 'gpt-4.1-mini', 'gpt-4o-mini']
-export const OPENAI_REASONING_MODELS = ['gpt-5', 'gpt-4.1', 'gpt-4o', ...OPENAI_TEXT_MODELS]
+// The gpt-5 family was shut down in December 2026. The first model is the one that answers today; when it is retired
+// too, the next takes over by itself.
+export const OPENAI_TEXT_MODELS = ['gpt-4.1-mini', 'gpt-6.1-terra', 'gpt-4o-mini']
+export const OPENAI_REASONING_MODELS = ['gpt-4.1', 'gpt-6.2-sol', 'gpt-4o', ...OPENAI_TEXT_MODELS]
+/** Models that think before answering take an effort level instead of a temperature. */
+export const isReasoningModel = (model) => /^(gpt-[5-9]|o\d)/.test(model)
 
 export const openaiConfigured = () => Boolean(process.env.OPENAI_API_KEY)
 
@@ -48,8 +52,7 @@ export function toOpenAIRequest(body, model) {
   }
   const request = { model, messages }
   if (wantsJson) request.response_format = { type: 'json_object' }
-  const reasoningModel = /^(gpt-5|o\d)/.test(model)
-  if (reasoningModel) request.reasoning_effort = 'low'
+  if (isReasoningModel(model)) request.reasoning_effort = 'low'
   else if (typeof body.generationConfig?.temperature === 'number') request.temperature = body.generationConfig.temperature
   return request
 }

@@ -1,5 +1,6 @@
 import ts from 'typescript'
 import { HttpError } from './http.js'
+import { isReasoningModel } from './openai.js'
 
 /**
  * The code agent: when a change cannot be made with texts, images or styling (remove an icon, change
@@ -189,7 +190,7 @@ const TOOLS = [
 ].map((fn) => ({ type: 'function', function: fn }))
 
 const OPENAI = 'https://api.openai.com/v1/chat/completions'
-const CODE_MODELS = () => [...new Set([process.env.CODE_AGENT_MODEL, 'gpt-5', 'gpt-4.1', 'gpt-4o'].filter(Boolean))]
+const CODE_MODELS = () => [...new Set([process.env.CODE_AGENT_MODEL, 'gpt-4.1', 'gpt-6.2-sol', 'gpt-4o'].filter(Boolean))]
 let codeModel = null
 
 async function chat(messages, deadline) {
@@ -197,7 +198,7 @@ async function chat(messages, deadline) {
   let last = ''
   for (const model of [...new Set([codeModel, ...CODE_MODELS()].filter(Boolean))]) {
     const body = { model, messages, tools: TOOLS, tool_choice: 'required' }
-    if (/^(gpt-5|o\d)/.test(model)) body.reasoning_effort = 'low'
+    if (isReasoningModel(model)) body.reasoning_effort = 'low'
     const res = await fetch(OPENAI, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.OPENAI_API_KEY}` },

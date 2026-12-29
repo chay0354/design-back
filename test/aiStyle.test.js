@@ -111,7 +111,7 @@ test('site agent, whole site: any shown text (also in the admin) can be replaced
     })
     assert.deepEqual(out.replacements, [{ find: 'סוכן האתר', replace: 'סוכן העריכה של האתר', page: '/admin' }])
     // The strong model, and a prompt that tells it to act rather than ask for technical details.
-    assert.equal(body.model, 'gpt-5')
+    assert.equal(body.model, 'gpt-4.1')
     const prompt = body.messages.find((m) => m.role === 'user').content[0].text
     assert.match(prompt, /Never ask her for technical details/)
     assert.match(prompt, /OTHER TEXTS:\n- "סוכן האתר"/)

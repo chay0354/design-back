@@ -14,6 +14,7 @@ import voucherRoutes, { shareRouter } from './routes/vouchers.js'
 import trackingRoutes from './routes/tracking.js'
 import adminRoutes from './routes/admin.js'
 import cronRoutes from './routes/cron.js'
+import yourRoomRoutes from './routes/yourRoom.js'
 import roomRoutes from './routes/rooms.js'
 import authRoutes from './routes/auth.js'
 import helpRoutes from './routes/help.js'
@@ -53,7 +54,7 @@ app.use(
 const smallJson = express.json({ limit: '200kb' })
 const photoJson = express.json({ limit: '4mb' })
 // Routes that receive images (room photo, admin image classification) get a larger body limit.
-const PHOTO_ROUTES = new Set(['/api/ella/chat', '/api/rooms/visualize', '/api/rooms/mix-match', '/api/admin/packages/agent', '/api/admin/ai-design/style', '/api/admin/code-agent/step', '/api/admin/media/classify', '/api/admin/studio/import', '/api/admin/studio/builder', '/api/admin/studio/scout', '/api/admin/guides/corners'])
+const PHOTO_ROUTES = new Set(['/api/ella/chat', '/api/rooms/visualize', '/api/rooms/mix-match', '/api/rooms/design/photo', '/api/admin/packages/agent', '/api/admin/ai-design/style', '/api/admin/code-agent/step', '/api/admin/media/classify', '/api/admin/studio/import', '/api/admin/studio/builder', '/api/admin/studio/scout', '/api/admin/guides/corners'])
 app.use((req, res, next) => (PHOTO_ROUTES.has(req.path) ? photoJson : smallJson)(req, res, next))
 
 app.get('/', (_req, res) => {
@@ -164,6 +165,7 @@ app.get('/api/health', async (_req, res) => {
 
 app.use('/api/checkout', checkoutRoutes)
 app.use('/api/vouchers', voucherRoutes)
+app.use('/api/rooms/design', yourRoomRoutes)
 app.use('/api/rooms', roomRoutes)
 app.use('/api/auth', authRoutes)
 app.use('/api/help', helpRoutes)

@@ -9,7 +9,8 @@
   ],
   "functions": {
     "api/index.js": {
-      "maxDuration": 120
+      "maxDuration": 120,
+      "includeFiles": "src/assets/rooms/**"
     }
   },
   "crons": [

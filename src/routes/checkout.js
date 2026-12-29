@@ -169,7 +169,7 @@ router.get(
  * browser copy. Products come from the theme's list (for the wall type chosen),
  * when the theme has one.
  */
-async function packageSnapshots(rooms) {
+export async function packageSnapshots(rooms) {
   const ids = [...new Set(rooms.map((room) => room.packageId))]
   const versions = rooms.map((room) => versionForPackageId(room.packageId))
   const themeRowIds = [...new Set(versions.filter(Boolean).map((v) => v.rowId))]

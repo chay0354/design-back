@@ -83,9 +83,9 @@ router.post('/chat', requireUser, route(async (req, res) => {
   // The photo goes with this one question only; it is not stored anywhere.
   if (photo) contents.at(-1).parts.push({ inlineData: photo })
   const { json } = await generateWithFallback(
-    'text',
+    'advice',
     {
-      systemInstruction: { parts: [{ text: ellaPrompt({ state: current, item: room, live, preview, texts }) }] },
+      systemInstruction: { parts: [{ text: ellaPrompt({ state: current, item: room, live, preview, texts, can: { ...gates(current, preview), corners } }) }] },
       contents,
       generationConfig: { temperature: 0.3, responseMimeType: 'application/json' },
     },

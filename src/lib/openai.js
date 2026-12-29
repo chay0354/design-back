@@ -12,16 +12,18 @@ const API = 'https://api.openai.com/v1/chat/completions'
 // too, the next takes over by itself.
 export const OPENAI_TEXT_MODELS = ['gpt-4.1-mini', 'gpt-6.1-terra', 'gpt-4o-mini']
 export const OPENAI_REASONING_MODELS = ['gpt-4.1', 'gpt-6.2-sol', 'gpt-4o', ...OPENAI_TEXT_MODELS]
+/** Ella's advice: the model that did best on the studio's own scenarios. */
+export const OPENAI_ADVICE_MODELS = ['gpt-6.1-terra', ...OPENAI_TEXT_MODELS.filter((m) => m !== 'gpt-6.1-terra')]
 /** Models that think before answering take an effort level instead of a temperature. */
 export const isReasoningModel = (model) => /^(gpt-[5-9]|o\d)/.test(model)
 
 export const openaiConfigured = () => Boolean(process.env.OPENAI_API_KEY)
 
-const working = { text: null, reasoning: null }
+const working = { text: null, reasoning: null, advice: null }
 
 export function openaiCandidates(kind) {
-  const env = kind === 'reasoning' ? process.env.OPENAI_REASONING_MODEL : process.env.OPENAI_TEXT_MODEL
-  const known = kind === 'reasoning' ? OPENAI_REASONING_MODELS : OPENAI_TEXT_MODELS
+  const env = { reasoning: process.env.OPENAI_REASONING_MODEL, advice: process.env.OPENAI_ADVICE_MODEL }[kind] || (kind === 'text' ? process.env.OPENAI_TEXT_MODEL : '')
+  const known = { reasoning: OPENAI_REASONING_MODELS, advice: OPENAI_ADVICE_MODELS }[kind] || OPENAI_TEXT_MODELS
   return [...new Set([working[kind], env, ...known].filter(Boolean))]
 }
 
@@ -63,7 +65,7 @@ const isMissingModel = (status, error) =>
 /** Same contract as generateWithFallback: returns { json (Gemini-shaped), model }. */
 export async function openaiGenerate(kind, body, { timeoutMs = 90000, timeoutMessage = 'ה-AI לא ענה בזמן, נסו שוב', errorMessage = 'שירות ה-AI החזיר שגיאה' } = {}) {
   if (!openaiConfigured()) throw new HttpError(503, 'מפתח OpenAI לא מוגדר בשרת')
-  const textKind = kind === 'reasoning' ? 'reasoning' : 'text'
+  const textKind = ['reasoning', 'advice'].includes(kind) ? kind : 'text'
   let lastError = ''
   for (const model of openaiCandidates(textKind)) {
     const res = await fetch(API, {

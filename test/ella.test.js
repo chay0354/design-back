@@ -118,3 +118,14 @@ test('chat limiter counts per person and forgets after the window', () => {
   const limited = rateLimiter(2, 1000)
   assert.deepEqual([limited('a', 0), limited('a', 1), limited('a', 2), limited('b', 2), limited('a', 2000)], [false, false, true, false, false])
 })
+
+test('ella: My Room Story is live, and photo / voice / corners follow what is really open', () => {
+  const line = (prompt, id) => prompt.split('\n').slice(prompt.split('\n').findIndex((l) => l.startsWith(`[${id}]`))).slice(0, 2).join(' ')
+  const off = ellaPrompt({ item })
+  const on = ellaPrompt({ item, can: { photos: true, voice: true, corners: true } })
+  assert.doesNotMatch(line(off, 'B112'), /לא פעיל כרגע/)
+  for (const id of ['B127', 'B128', 'B079']) {
+    assert.match(line(off, id), /לא פעיל כרגע/)
+    assert.doesNotMatch(line(on, id), /לא פעיל כרגע/)
+  }
+})

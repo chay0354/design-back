@@ -1,8 +1,9 @@
 import { generateWithFallback } from '../geminiModels.js'
 import { ellaAnswer, ellaPrompt } from './ella.js'
-import { SCENARIOS } from './scenarios.js'
+import { SAY } from './say.js'
+import { SCENARIOS as STUDIO } from './scenarios.js'
 
-export { SCENARIOS }
+export const SCENARIOS = STUDIO.map((s) => (SAY[s.id] ? { ...s, ask: SAY[s.id], given: `${s.given} | התרחיש במקור: ${s.ask}` } : s))
 
 /** A made-up room for the scenarios only. No customer, order or real product is involved. */
 export const TEST_ROOM = {
@@ -11,9 +12,9 @@ export const TEST_ROOM = {
     name: 'חדר בדיקה', colorPalette: ['#9A9F80', '#CBBDA8', '#F2ECE1', '#B9835A', '#7A5F44', '#D9C7B0'],
     frozenRoomDetails: { wallName: 'מרווה מעושן', wallCode: '', wallHex: '#9A9F80', wallLayout: 'PD-W04', composition: 'C02', paletteNames: ['מרווה מעושן', 'בז׳ חם', 'כותנה טבעית', 'טרקוטה רכה', 'אגוז', 'חול'], wallShadeOptions: [{ name: 'בז׳ חם', hex: '#CBBDA8' }, { name: 'כותנה טבעית', hex: '#F2ECE1' }, { name: 'חול', hex: '#D9C7B0' }] },
     shoppingCategories: [
-      { title: 'טקסטיל', items: [{ name: 'שטיח יוטה עגול', price: '390 ₪', alternatives: [{ name: 'שטיח כותנה מלבני' }, { name: 'שטיח ארוג בגוון חול' }] }, { name: 'כיסוי מיטה מפשתן', price: '' }, { name: 'וילון פשתן בהיר', price: '260 ₪' }] },
-      { title: 'תאורה', items: [{ name: 'אהיל ראטן טבעי', price: '180 ₪', alternatives: [{ name: 'אהיל בד שמנת' }, { name: 'אהיל קש סרוג' }] }] },
-      { title: 'קיר ואחסון', items: [{ name: 'זוג תמונות חיות היער', price: '120 ₪', alternatives: [{ name: 'זוג תמונות עלים' }] }, { name: 'מדף ספרים חזיתי', price: '' }, { name: 'סל אחסון קלוע', price: '75 ₪' }] },
+      { category: 'טקסטיל', items: [{ name: 'שטיח יוטה עגול', price: '390 ₪', alternatives: [{ name: 'שטיח כותנה מלבני' }, { name: 'שטיח ארוג בגוון חול' }] }, { name: 'כיסוי מיטה מפשתן', price: '' }, { name: 'וילון פשתן בהיר', price: '260 ₪' }] },
+      { category: 'תאורה', items: [{ name: 'אהיל ראטן טבעי', price: '180 ₪', alternatives: [{ name: 'אהיל בד שמנת' }, { name: 'אהיל קש סרוג' }] }] },
+      { category: 'קיר ואחסון', items: [{ name: 'זוג תמונות חיות היער', price: '120 ₪', alternatives: [{ name: 'זוג תמונות עלים' }] }, { name: 'מדף ספרים חזיתי', price: '' }, { name: 'סל אחסון קלוע', price: '75 ₪' }] },
     ],
   },
 }
@@ -22,8 +23,8 @@ const read = ({ json }) => (json?.candidates?.[0]?.content?.parts || []).map((p)
 
 /** Ella answers one scenario; then a second, separate reading checks the answer against the studio's expectation. */
 export async function answerScenario(s, { state, texts, generate = generateWithFallback } = {}) {
-  const raw = await generate('text', {
-    systemInstruction: { parts: [{ text: ellaPrompt({ state, item: TEST_ROOM, live: LIVE, preview: true, texts }) }] },
+  const raw = await generate('advice', {
+    systemInstruction: { parts: [{ text: ellaPrompt({ state, item: TEST_ROOM, live: LIVE, preview: true, texts, can: { photos: true } }) }] },
     contents: [{ role: 'user', parts: [{ text: s.ask }] }],
     generationConfig: { temperature: 0.3, responseMimeType: 'application/json' },
   }, { timeoutMs: 50000 })

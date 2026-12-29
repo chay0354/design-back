@@ -30,7 +30,7 @@ import { requireAdmin } from '../lib/auth.js'
 import { getScrapingUsage, isBlockedHtml, scrapePage } from '../scraperFetch.js'
 import { fetchAll, getAdmin, unwrap } from '../lib/supabaseAdmin.js'
 import { HttpError, isEmail, optionalNumber, parseDateRange, requireString, route } from '../lib/http.js'
-import { normalizeCode, slugify, randomCode } from '../lib/codes.js'
+import { normalizeCode, orderRef, slugify, randomCode } from '../lib/codes.js'
 import { toCsv, sendCsv } from '../lib/csv.js'
 import { DEFAULT_SETTINGS, MAX_VOUCHER_PACKAGES, getSetting, setSetting } from '../lib/settings.js'
 import {
@@ -44,9 +44,9 @@ import {
   voucherCardHtml,
   voucherRecipientEmail,
 } from '../lib/email.js'
-import { computeStats } from '../lib/stats.js'
+import { computeStats, studioVoucherIds } from '../lib/stats.js'
 import { revertVoucher } from './checkout.js'
-import { buyerView, deliverVoucher } from './vouchers.js'
+import { buyerView, deliverVoucher, isStudioGift, issueStudioGift } from './vouchers.js'
 import {
   lastFinishedRun,
   linkCounts,
@@ -375,7 +375,7 @@ router.get(
     const csv = toCsv(
       [
         { label: 'משפיענית', value: (o) => o.influencer?.name || '' },
-        { label: 'מספר הזמנה', key: 'order_number' },
+        { label: 'מספר הזמנה', value: (o) => orderRef(o.order_number) },
         { label: 'תאריך', value: (o) => o.created_at.slice(0, 10) },
         { label: 'לקוח', key: 'email' },
         { label: 'מקור', value: (o) => (o.attribution === 'coupon' ? `קופון ${o.coupon_code}` : 'קישור הפניה') },
@@ -485,8 +485,10 @@ async function loadOrders(query) {
       // vouchers table shape differs: names stay as they are
     }
   }
+  const studioVouchers = await studioVoucherIds(orders.map((o) => o.voucher_id))
   const withItems = orders.map((order) => ({
     ...order,
+    studio_gift: studioVouchers.has(order.voucher_id),
     customer_name: order.customer_name || profileNames.get(order.user_id) || giverNames.get(order.id) || null,
     items: items.filter((it) => it.order_id === order.id),
   }))
@@ -497,7 +499,7 @@ async function loadOrders(query) {
     [
       order.email,
       order.customer_name,
-      String(order.order_number ?? ''),
+      orderRef(order.order_number),
       ...order.items.flatMap((item) => (Array.isArray(item.children) ? item.children.map((c) => c?.name) : [])),
     ]
       .filter(Boolean)
@@ -518,7 +520,7 @@ router.get(
     const orders = await loadOrders(req.query)
     const csv = toCsv(
       [
-        { label: 'מספר הזמנה', key: 'order_number' },
+        { label: 'מספר הזמנה', value: (o) => orderRef(o.order_number) },
         { label: 'תאריך', value: (o) => o.created_at.slice(0, 10) },
         { label: 'סוג', value: (o) => (o.kind === 'gift_voucher' ? 'שובר מתנה' : 'חבילות') },
         { label: 'לקוח', key: 'email' },
@@ -531,6 +533,7 @@ router.get(
         { label: 'קופון', key: 'coupon_code' },
         { label: 'משפיענית', value: (o) => o.influencer?.name || '' },
         { label: 'חבילות משובר', key: 'voucher_packages_used' },
+        { label: 'מתנת סטודיו', value: (o) => (o.studio_gift ? 'כן' : '') },
       ],
       orders,
     )
@@ -612,6 +615,8 @@ router.get(
     res.json({
       vouchers: vouchers.map((v) => ({
         ...buyerView(v),
+        source: isStudioGift(v) ? 'studio' : 'purchase',
+        internalNote: v.internal_note || '',
         buyerName: v.buyer_name,
         buyerEmail: v.buyer_email,
         pricePaid: Number(v.price_paid),
@@ -623,6 +628,40 @@ router.get(
           .map((r) => ({ orderId: r.order_id, packagesUsed: r.packages_used, createdAt: r.created_at })),
       })),
     })
+  }),
+)
+
+/** Studio gift: free packages for friends, beta families and collaborations. No charge, no order, no payment. */
+router.post(
+  '/vouchers/studio-gift',
+  route(async (req, res) => {
+    const body = req.body || {}
+    const packagesCount = Number(body.packagesCount)
+    if (!Number.isInteger(packagesCount) || packagesCount < 1 || packagesCount > MAX_VOUCHER_PACKAGES) throw new HttpError(400, `אפשר להעניק בין חבילה אחת ל־${MAX_VOUCHER_PACKAGES} חבילות`)
+    const recipientEmail = String(body.recipientEmail || '').trim().toLowerCase()
+    if (recipientEmail && !isEmail(recipientEmail)) throw new HttpError(400, 'כתובת המייל של מקבל/ת המתנה אינה תקינה')
+    let validUntil = null
+    if (body.validUntil) {
+      // The end of the chosen day in Israel (UTC+2/+3: 20:59 UTC is always inside that day).
+      validUntil = /^\d{4}-\d{2}-\d{2}$/.test(body.validUntil) ? new Date(`${body.validUntil}T20:59:59.000Z`) : new Date(NaN)
+      if (Number.isNaN(validUntil.getTime()) || validUntil < new Date()) throw new HttpError(400, 'תאריך התוקף חייב להיות עתידי')
+    }
+    const voucher = await issueStudioGift({
+      packagesCount,
+      recipientNames: requireString(body.recipientNames, 'recipientNames', { max: 200 }),
+      recipientEmail,
+      personalMessage: requireString(body.personalMessage, 'personalMessage', { max: 600, optional: true }),
+      internalNote: requireString(body.internalNote, 'internalNote', { max: 600, optional: true }),
+      validUntil: validUntil?.toISOString() ?? null,
+    })
+    await logChange(req, { entityId: `voucher:${voucher.id}`, action: 'studio_gift', summary: `מתנת סטודיו: ${packagesCount} חבילות ל${voucher.recipient_names}` })
+    let delivery = { emailed: false }
+    try {
+      delivery = await deliverVoucher(voucher, { total: 0 })
+    } catch (err) {
+      console.error('[vouchers] studio gift email failed', err)
+    }
+    res.status(201).json({ voucher: { ...buyerView(voucher), source: 'studio' }, emailed: Boolean(recipientEmail && delivery.emailed) })
   }),
 )
 

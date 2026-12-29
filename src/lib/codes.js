@@ -14,6 +14,11 @@ export function newVoucherCode() {
   return `PD-${randomCode(8)}`
 }
 
+/** The order number as customers and the studio see it, e.g. PD-10482. Accounting documents have numbers of their own. */
+export function orderRef(number) {
+  return number ? `PD-${number}` : ''
+}
+
 export function normalizeCode(code) {
   return String(code || '').trim().toUpperCase().replace(/\s+/g, '')
 }

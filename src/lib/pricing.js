@@ -10,6 +10,9 @@
  * - A gift voucher pays for whole packages, starting with the most expensive rooms.
  * - A coupon is never added on top of another discount: on each paid room the
  *   customer gets whichever is larger, the extra-room discount or the coupon.
+ *   A Petite Friends code (5%, first purchase) works the same way.
+ * - A Petite Friends reward (15%) goes to one package each, only where it is
+ *   larger than the discount already there; otherwise it stays for next time.
  */
 
 export const DEFAULT_ROOM_PRICE = 540
@@ -31,6 +34,8 @@ export function listPriceForRoom(roomPrice, roomIndex) {
  * @param {number} [input.voucherPackages] packages still available on the voucher
  * @param {number[]} [input.upgradeIndexes] rooms that replace a package the customer already owns
  * @param {boolean} [input.returningCustomer] the customer already bought a package before
+ * @param {'coupon'|'friend'} [input.codeKind] what the code behind couponPercent is
+ * @param {number} [input.rewards] Petite Friends rewards waiting for this customer
  */
 export function quoteOrder({
   roomCount,
@@ -39,6 +44,9 @@ export function quoteOrder({
   voucherPackages = 0,
   upgradeIndexes = [],
   returningCustomer = false,
+  codeKind = 'coupon',
+  rewards = 0,
+  rewardPercent = 0,
 }) {
   if (!Number.isInteger(roomCount) || roomCount < 1) throw new Error('roomCount must be a positive integer')
   const upgrades = new Set(upgradeIndexes)
@@ -78,7 +86,7 @@ export function quoteOrder({
     const best = Math.min(couponPrice, item.extraRoomPrice)
     let discountType = ''
     if (best < item.fullPrice) {
-      if (couponPercent > 0 && couponPrice <= item.extraRoomPrice) discountType = 'coupon'
+      if (couponPercent > 0 && couponPrice <= item.extraRoomPrice) discountType = codeKind
       else discountType = item.kind || 'sibling'
     }
     return {
@@ -91,10 +99,21 @@ export function quoteOrder({
     }
   })
 
+  let rewardsUsed = 0
+  if (rewards > 0 && rewardPercent > 0) {
+    const gain = (line) => line.price - Math.round(line.listPrice * (1 - rewardPercent / 100))
+    for (const line of lines.filter((l) => !l.paidByVoucher && gain(l) > 0).sort((a, b) => gain(b) - gain(a)).slice(0, rewards)) {
+      line.price = Math.round(line.listPrice * (1 - rewardPercent / 100))
+      line.discountAmount = round2(line.listPrice - line.price)
+      line.discountType = 'friend_reward'
+      rewardsUsed += 1
+    }
+  }
+
   const subtotal = round2(lines.reduce((sum, line) => sum + line.listPrice, 0))
   const total = round2(lines.reduce((sum, line) => sum + line.price, 0))
   const couponSavings = round2(
-    lines.filter((line) => line.discountType === 'coupon').reduce((sum, line) => sum + line.discountAmount, 0),
+    lines.filter((line) => line.discountType === codeKind).reduce((sum, line) => sum + line.discountAmount, 0),
   )
 
   return {
@@ -102,8 +121,9 @@ export function quoteOrder({
     subtotal,
     discountTotal: round2(subtotal - total),
     total,
-    couponApplied: couponPercent > 0 && lines.some((line) => line.discountType === 'coupon'),
+    couponApplied: couponPercent > 0 && lines.some((line) => line.discountType === codeKind),
     couponSavings,
+    rewardsUsed,
     voucherPackagesUsed: coveredByVoucher.size,
   }
 }

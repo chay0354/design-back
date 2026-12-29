@@ -49,6 +49,33 @@ export function shareUrl(code) {
   return `${siteUrl()}/api/g/${encodeURIComponent(code)}`
 }
 
+/** A gift from the studio itself: nobody paid for it, and it is never counted with the sold vouchers. */
+export const isStudioGift = (voucher) => voucher?.source === 'studio'
+
+/** Issues free packages as a voucher with a unique code (admin only). The recipient redeems it like any gift. */
+export async function issueStudioGift({ packagesCount, recipientNames, recipientEmail = '', personalMessage = '', internalNote = '', validUntil = null, giverName }) {
+  const fields = {
+    source: 'studio',
+    packages_count: packagesCount,
+    price_paid: 0,
+    payment_provider: 'studio',
+    recipient_names: recipientNames,
+    recipient_email: recipientEmail,
+    delivery_method: recipientEmail ? 'email' : 'self',
+    giver_name: giverName || 'Petite Dreams',
+    personal_message: personalMessage,
+    internal_note: internalNote,
+    ...(validUntil ? { valid_until: validUntil } : {}),
+  }
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const { data, error } = await getAdmin().from('gift_vouchers').insert({ ...fields, code: newVoucherCode() }).select('*').single()
+    if (!error) return data
+    if (['PGRST204', '42703'].includes(error.code)) throw new HttpError(409, 'צריך קודם להריץ את עדכון מסד הנתונים (מיגרציה 20261229000000)')
+    if (error.code !== '23505') throw error
+  }
+  throw new HttpError(500, 'Could not create a unique voucher code')
+}
+
 export function buyerView(voucher) {
   return {
     id: voucher.id,

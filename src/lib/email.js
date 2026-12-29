@@ -4,6 +4,7 @@
  * and the demo site keep working.
  */
 import { voucherExpiry } from './commerce.js'
+import { orderRef } from './codes.js'
 
 export function siteUrl() {
   return (process.env.FRONTEND_URL || 'https://www.petite-dreams.com').replace(/\/$/, '')
@@ -265,7 +266,7 @@ function packageCard(item, orderNumber) {
 <p style="margin:6px 0 0;font-size:22px;color:${INK};">${escapeHtml(names ? `החדר של ${names}` : 'החדר שלכם')}</p>
 <p style="margin:6px 0 0;font-size:15px;color:${BODY};">${escapeHtml(themeLine(item))}</p>
 <div style="height:1px;background:#E6DFD6;margin:14px 0;font-size:0;line-height:1px;">&nbsp;</div>
-<p style="margin:0;font-size:13px;color:${MUTED};">הזמנה מס׳ ${escapeHtml(orderNumber)}</p>
+<p style="margin:0;font-size:13px;color:${MUTED};">הזמנה מס׳ <bdi>${escapeHtml(orderRef(orderNumber))}</bdi></p>
 </td></tr></table>
 </td></tr>`
 }
@@ -294,6 +295,8 @@ const DISCOUNT_LABELS = {
   upgrade: 'חידוש חדר קיים (10%)',
   returning: 'הטבת חדר נוסף (5%)',
   coupon: 'קוד הטבה',
+  friend: 'הטבת חברים, Petite Friends (5%)',
+  friend_reward: 'הטבת Petite Friends (15%)',
   voucher: 'שובר מתנה',
 }
 const shekel = (n) => `${Number(n || 0).toLocaleString('he-IL', { maximumFractionDigits: 2 })} ₪`
@@ -315,7 +318,7 @@ export function orderSummaryHtml(order, lines = []) {
 
 export function orderConfirmationEmail({ order, items, lines: quoteLines = [], contacts = { email: 'studio@petite-dreams.com', instagram: '', facebook: '' } }) {
   const many = items.length > 1
-  const support = mailtoLink(contacts.email, `פנייה לתמיכה טכנית | הזמנה מס׳ ${order.order_number}`)
+  const support = mailtoLink(contacts.email, `פנייה לתמיכה טכנית | הזמנה מס׳ ${orderRef(order.order_number)}`)
   const inner = [
     row(spacedTitle('YOUR DESIGN JOURNEY'), 'padding:6px 0 0;'),
     row(`<h1 style="margin:14px 0 0;font-size:30px;font-weight:400;color:${INK};">הקסם מתחיל עכשיו.</h1>`),
@@ -344,7 +347,7 @@ export function orderConfirmationEmail({ order, items, lines: quoteLines = [], c
   return {
     subject: 'הקסם מתחיל עכשיו! חבילת העיצוב שלכם מוכנה.',
     html: brandLayout(inner, { preheader: 'תודה שבחרתם ב־Petite Dreams. החבילה מחכה לכם באזור האישי.' }),
-    text: `הקסם מתחיל עכשיו.\nתודה שבחרתם ב־Petite Dreams.\n\n${lines}\nהזמנה מס׳ ${order.order_number}\n\nכניסה לאזור האישי: ${siteUrl()}/account\n\nצוות Petite Dreams\nיצירת קשר: ${contacts.email}`,
+    text: `הקסם מתחיל עכשיו.\nתודה שבחרתם ב־Petite Dreams.\n\n${lines}\nהזמנה מס׳ ${orderRef(order.order_number)}\n\nכניסה לאזור האישי: ${siteUrl()}/account\n\nצוות Petite Dreams\nיצירת קשר: ${contacts.email}`,
     replyTo: contacts.email,
   }
 }
@@ -477,12 +480,12 @@ ${cta(url, 'לצפייה בשובר המתנה', true)}
 ${cta(whatsapp, 'שיתוף בוואטסאפ', false)}
 ${rule('22px 0 16px')}
 <p style="font-size:12px;line-height:1.6;margin:0 0 11px;">המסמך החשבונאי יישלח אליכם במייל נפרד באמצעות מערכת Cardcom.</p>
-<p style="font-size:12px;line-height:1.6;margin:0;">לשאלות נוספות אנחנו כאן בשבילכם.<br><a href="${escapeHtml(mailtoLink(contacts.email, `שובר מתנה | הזמנה מס׳ ${orderNumber}`))}" style="text-decoration:underline;color:#7A6552;">יצירת קשר</a></p>
+<p style="font-size:12px;line-height:1.6;margin:0;">לשאלות נוספות אנחנו כאן בשבילכם.<br><a href="${escapeHtml(mailtoLink(contacts.email, `שובר מתנה | הזמנה מס׳ ${orderRef(orderNumber)}`))}" style="text-decoration:underline;color:#7A6552;">יצירת קשר</a></p>
 </td></tr></table></td></tr></table>`
   return {
-    subject: `אישור רכישת שובר מתנה | הזמנה מס׳ ${orderNumber}`,
+    subject: `אישור רכישת שובר מתנה | הזמנה מס׳ ${orderRef(orderNumber)}`,
     html: giftDocument({ title: 'המתנה שלכם מוכנה | Petite Dreams', preheader: 'המתנה שלכם מוכנה!', background: '#EEE9E3', body }),
-    text: `המתנה שלכם מוכנה!\nמקבלי המתנה: ${voucher.recipient_names}\nהמתנה שנרכשה: ${packages}\n${validUntil ? `תוקף למימוש: ${validUntil}\n` : ''}סה״כ שולם: ${shekel(total)}\nהזמנה מס׳ ${orderNumber}\n\n${delivery}\nהמתנה כוללת גם Meet Ella, מעצבת הפנים הדיגיטלית שתלווה את מקבלי המתנה ביישום העיצוב בבית.\n\nלצפייה בשובר המתנה: ${url}\n\nשאלות? ${contacts.email}`,
+    text: `המתנה שלכם מוכנה!\nמקבלי המתנה: ${voucher.recipient_names}\nהמתנה שנרכשה: ${packages}\n${validUntil ? `תוקף למימוש: ${validUntil}\n` : ''}סה״כ שולם: ${shekel(total)}\nהזמנה מס׳ ${orderRef(orderNumber)}\n\n${delivery}\nהמתנה כוללת גם Meet Ella, מעצבת הפנים הדיגיטלית שתלווה את מקבלי המתנה ביישום העיצוב בבית.\n\nלצפייה בשובר המתנה: ${url}\n\nשאלות? ${contacts.email}`,
     replyTo: contacts.email,
   }
 }

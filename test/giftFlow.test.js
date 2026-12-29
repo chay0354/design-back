@@ -14,7 +14,7 @@ const YEAR = 365.25 * 86400000
 
 /** The database behind the real routes: tables in memory, answering the calls supabase-js makes. */
 function fakeDb(t) {
-  const tables = { petite_profiles: ['redeemer', 'other'].map((id) => ({ id, purchased_packages: [], children: [], family: [] })) }
+  const tables = { petite_profiles: ['redeemer', 'other', 'third', 'admin'].map((id) => ({ id, is_admin: id === 'admin', purchased_packages: [], children: [], family: [] })) }
   const mails = []
   const rows = (name) => (tables[name] ??= [])
   const matches = (row, params) =>
@@ -63,6 +63,9 @@ function fakeDb(t) {
         if (name === 'gift_vouchers') Object.assign(base, { packages_redeemed: 0, status: 'pending_send', valid_until: new Date(Date.now() + 2 * YEAR).toISOString() })
         if (name === 'orders') base.order_number = 1000 + rows('orders').length
         const saved = { ...base, ...row }
+        const key = url.searchParams.get('on_conflict')
+        const old = key && rows(name).find((r) => r[key] === row[key])
+        if (old) return Object.assign(old, row)
         rows(name).push(saved)
         return saved
       })
@@ -103,10 +106,10 @@ async function start(t) {
     return r.data
   }
   const room = (n) => ({ displayName: `ילד ${n}`, children: [{ name: `ילד ${n}`, age: 5, gender: 'boy' }], designGender: 'boy', designAge: 5, ageGroup: '3-6', ageTrack: 'child', packageId: 'pkg-1', packageName: 'חיות', theme: 'חיות', colorPreference: 'טבעי', wallDesignOption: '' })
-  const order = (voucherCode, rooms, user = 'redeemer') =>
+  const order = (voucherCode, rooms, user = 'redeemer', extra = {}) =>
     call('/api/checkout/orders', {
       user,
-      body: { rooms: Array.from({ length: rooms }, (_, i) => room(i)), voucherCode, phone: '0501234567', fullName: 'משפחת כהן', acceptedTerms: true, acceptedConsents: ['a', 'b'] },
+      body: { ...extra, rooms: Array.from({ length: rooms }, (_, i) => room(i)), voucherCode, phone: extra.phone || '0501234567', fullName: 'משפחת כהן', acceptedTerms: true, acceptedConsents: ['a', 'b'] },
     })
   return { ...db, call, buy, order }
 }
@@ -222,4 +225,64 @@ test('QR: only for a voucher that was issued', async (t) => {
   const qr = await call(`/api/vouchers/${voucher.code}/qr.png`)
   assert.equal(qr.status, 200)
   assert.equal(qr.type, 'image/png')
+})
+
+test('studio gift: free packages, one code, redeemed in parts without a charge, and cancelled when unused', async (t) => {
+  const { call, order, rows, mails } = await start(t)
+  const gift = (body, user = 'admin') => call('/api/admin/vouchers/studio-gift', { user, body: { packagesCount: 2, recipientNames: 'משפחת לוי', internalNote: 'בטא', ...body } })
+  assert.equal((await gift({}, 'other')).status, 403)
+  assert.equal((await gift({ validUntil: '2020-01-01' })).status, 400)
+  const { data } = await gift({ recipientEmail: FAMILY })
+  assert.equal(data.emailed, true)
+  assert.deepEqual(mails.map((m) => [m.to].flat()[0]), [FAMILY])
+  const code = data.voucher.code
+  assert.equal(rows('orders').length, 0, 'a gift is not a sale')
+  assert.equal(rows('gift_vouchers')[0].price_paid, 0)
+  for (const user of ['redeemer', 'other']) {
+    const r = await order(code, 1, user)
+    assert.equal(r.status, 201, JSON.stringify(r.data))
+    assert.equal(r.data.order.total, 0)
+    assert.equal(rows('orders').at(-1).payment_provider, 'none')
+  }
+  assert.equal((await order(code, 1, 'third')).status, 409, 'no third redemption')
+  const [row] = (await call('/api/admin/vouchers', { user: 'admin' })).data.vouchers
+  assert.deepEqual([row.source, row.internalNote, row.packagesRemaining, row.redemptions.length], ['studio', 'בטא', 0, 2])
+  // A code to hand over: nothing is emailed, and cancelling closes it.
+  mails.length = 0
+  const second = (await gift({ packagesCount: 1 })).data.voucher
+  assert.equal(mails.length, 0)
+  await call(`/api/admin/vouchers/${second.id}/cancel`, { user: 'admin', body: {} })
+  assert.equal((await order(second.code, 1, 'third')).status, 409)
+})
+
+test('Petite Friends: 5% for a first purchase, then 15% once for the member, never on top of another discount', async (t) => {
+  const { call, order, rows } = await start(t)
+  const mine = async (user) => (await call('/api/checkout/friends', { user })).data
+  assert.equal((await mine('redeemer')).code, null, 'the code opens with the first package')
+  assert.equal((await order(undefined, 1)).data.order.total, 540)
+  const { code } = await mine('redeemer')
+  assert.match(code, /^PF-[A-Z0-9]{6}$/)
+  assert.equal((await mine('redeemer')).code, code)
+
+  // Not for the member's own purchase, by account or by phone.
+  assert.equal((await order(undefined, 1, 'redeemer', { couponCode: code })).status, 409)
+  assert.equal((await order(undefined, 1, 'other', { couponCode: code })).status, 409)
+
+  const friend = await order(undefined, 2, 'other', { couponCode: code.toLowerCase(), phone: '0529999999' })
+  assert.equal(friend.data.order.total, 513 + 459, '5% on the first room, the larger 15% on the second')
+  assert.equal(rows('order_items').filter((i) => i.discount_type === 'friend').length, 1)
+  assert.equal((await order(undefined, 1, 'other', { couponCode: code, phone: '0529999999' })).status, 409, 'first purchase only')
+  assert.deepEqual([(await mine('redeemer')).available, (await mine('redeemer')).joined], [1, 1])
+
+  const reward = await order(undefined, 1)
+  assert.equal(reward.data.order.total, 459)
+  assert.equal(rows('order_items').at(-1).discount_type, 'friend_reward')
+  assert.equal((await mine('redeemer')).available, 0)
+  assert.equal((await order(undefined, 1)).data.order.total, 513, 'used once: back to the 5% of a returning family')
+
+  // The order that used it was cancelled: the reward returns. The friend's purchase was refunded: it closes.
+  rows('orders').find((o) => o.id === reward.data.order.id).status = 'cancelled'
+  assert.equal((await mine('redeemer')).available, 1)
+  rows('orders').find((o) => o.id === friend.data.order.id).status = 'refunded'
+  assert.equal((await mine('redeemer')).available, 0)
 })

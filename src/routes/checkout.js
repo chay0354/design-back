@@ -10,6 +10,8 @@ import { commissionFor, quoteOrder } from '../lib/pricing.js'
 import { getRoomPrice } from '../lib/settings.js'
 import { AGE_SHARED_IDS, mergeAgeShared } from '../lib/ageShared.js'
 import { charge } from '../lib/payments.js'
+import { randomUUID } from 'node:crypto'
+import { FRIEND_DISCOUNT_PERCENT, FRIEND_ERRORS, FRIEND_REWARD_PERCENT, availableRewards, friendsSummary, holdRewards, isOwnPhone, lookupFriendCode, recordReferral, releaseRewards } from '../lib/friends.js'
 import { orderConfirmationEmail, sendEmail, siteContacts } from '../lib/email.js'
 import {
   COUPON_ERRORS,
@@ -79,11 +81,16 @@ async function isReturningCustomer(userId) {
   return (count || 0) > 0
 }
 
-async function buildQuote({ roomCount, couponCode, voucherCode, upgradeIndexes = [], returningCustomer = false }) {
+async function buildQuote({ roomCount, couponCode, voucherCode, upgradeIndexes = [], returningCustomer = false, userId = null }) {
   const roomPrice = await getRoomPrice()
   let coupon = null
   let couponError = null
-  if (couponCode) {
+  // The same field takes a coupon or a Petite Friends code.
+  let friend = null
+  const friendResult = couponCode ? await lookupFriendCode(couponCode, { userId, returningCustomer }) : null
+  if (friendResult?.error) couponError = { code: `friend_${friendResult.error}`, message: FRIEND_ERRORS[friendResult.error] }
+  else if (friendResult) friend = friendResult.friend
+  else if (couponCode) {
     const result = await lookupCoupon(couponCode)
     if (result.error) couponError = { code: result.error, message: COUPON_ERRORS[result.error] }
     else coupon = result.coupon
@@ -101,23 +108,27 @@ async function buildQuote({ roomCount, couponCode, voucherCode, upgradeIndexes =
     }
   }
 
+  const rewards = await availableRewards(userId)
   const quote = quoteOrder({
     roomCount,
     roomPrice,
-    couponPercent: coupon ? Number(coupon.discount_percent) : 0,
+    couponPercent: friend ? FRIEND_DISCOUNT_PERCENT : coupon ? Number(coupon.discount_percent) : 0,
+    codeKind: friend ? 'friend' : 'coupon',
+    rewards: rewards.length,
+    rewardPercent: FRIEND_REWARD_PERCENT,
     voucherPackages: voucherRemaining,
     upgradeIndexes,
     returningCustomer,
   })
 
-  return { quote, coupon, couponError, voucher, voucherRemaining, voucherError, roomPrice }
+  return { quote, coupon, friend, rewards, couponError, voucher, voucherRemaining, voucherError, roomPrice }
 }
 
-function quoteResponse({ quote, coupon, couponError, voucher, voucherRemaining, voucherError, roomPrice }) {
+function quoteResponse({ quote, coupon, friend, couponError, voucher, voucherRemaining, voucherError, roomPrice }) {
   return {
     roomPrice,
     ...quote,
-    coupon: coupon ? publicCoupon(coupon) : null,
+    coupon: friend ? { code: friend.code, discountPercent: FRIEND_DISCOUNT_PERCENT, friend: true } : coupon ? publicCoupon(coupon) : null,
     couponError,
     voucher: voucher
       ? { code: voucher.code, packagesRemaining: voucherRemaining, packagesCount: voucher.packages_count, validUntil: voucherExpiry(voucher)?.toISOString() ?? null }
@@ -139,6 +150,7 @@ router.post(
       voucherCode: req.body?.voucherCode,
       upgradeIndexes: await ownedRoomIndexes(req.user?.id, roomIds),
       returningCustomer: await isReturningCustomer(req.user?.id),
+      userId: req.user?.id ?? null,
     })
     res.json(quoteResponse(result))
   }),
@@ -161,6 +173,16 @@ router.get(
     const last = data?.[0]
     res.set('Cache-Control', 'private, no-store')
     res.json({ name: last?.customer_name || '', phone: last?.phone || '' })
+  }),
+)
+
+/** Petite Friends: the member's own code to share, and the rewards waiting. Opens with the first design package. */
+router.get(
+  '/friends',
+  requireUser,
+  route(async (req, res) => {
+    res.set('Cache-Control', 'private, no-store')
+    res.json((await isReturningCustomer(req.user.id)) ? await friendsSummary(req.user.id) : { code: null })
   }),
 )
 
@@ -386,10 +408,12 @@ router.post(
         rooms.map((room) => room.roomId),
       ),
       returningCustomer: await isReturningCustomer(user.id),
+      userId: user.id,
     })
     if (quoteResult.couponError) throw new HttpError(409, quoteResult.couponError.message, quoteResult.couponError)
     if (quoteResult.voucherError) throw new HttpError(409, quoteResult.voucherError.message, quoteResult.voucherError)
-    const { quote, coupon, voucher } = quoteResult
+    const { quote, coupon, friend, rewards, voucher } = quoteResult
+    if (friend && (await isOwnPhone(friend.referrerId, orderPhone))) throw new HttpError(409, FRIEND_ERRORS.own, { code: 'friend_own' })
 
     const referralInfluencer = await resolveReferral(req.body?.referral?.visitorId)
     const { influencer, attribution } = chooseAttribution({ coupon, referralInfluencer })
@@ -406,6 +430,17 @@ router.post(
       }
     }
 
+    // Petite Friends rewards are held for this order the same way, and given back if it does not go through.
+    const orderId = randomUUID()
+    const undo = async () => {
+      await revertVoucher(voucher?.id, voucherUsed)
+      if (quote.rewardsUsed) await releaseRewards(orderId)
+    }
+    if (quote.rewardsUsed && (await holdRewards(rewards.slice(0, quote.rewardsUsed), orderId)) !== quote.rewardsUsed) {
+      await undo()
+      throw new HttpError(409, 'הטבת Petite Friends עודכנה בינתיים. רעננו את העמוד ונסו שוב')
+    }
+
     let payment
     try {
       payment = await charge({
@@ -414,12 +449,13 @@ router.post(
         customerEmail: user.email,
       })
     } catch (err) {
-      await revertVoucher(voucher?.id, voucherUsed)
+      await undo()
       throw err
     }
 
     const commissionPercent = influencer ? Number(influencer.commission_percent) : 0
     const orderFields = {
+      id: orderId,
       user_id: user.id,
       email: user.email,
       kind: 'packages',
@@ -430,9 +466,9 @@ router.post(
       payment_option: req.body?.paymentOption === 'installments' ? 'installments' : 'full',
       payment_provider: payment.provider,
       payment_reference: payment.reference,
-      coupon_id: quote.couponApplied ? coupon.id : null,
-      coupon_code: quote.couponApplied ? coupon.code : '',
-      coupon_percent: quote.couponApplied ? Number(coupon.discount_percent) : 0,
+      coupon_id: quote.couponApplied && coupon ? coupon.id : null,
+      coupon_code: quote.couponApplied ? (friend ?? coupon).code : '',
+      coupon_percent: quote.couponApplied ? (friend ? FRIEND_DISCOUNT_PERCENT : Number(coupon.discount_percent)) : 0,
       influencer_id: influencer?.id ?? null,
       attribution,
       commission_percent: commissionPercent,
@@ -458,7 +494,7 @@ router.post(
       orderResult = await db.from('orders').insert(orderFields).select('*').single()
     }
     // No order was saved: the gift packages go back to the voucher.
-    if (orderResult.error) await revertVoucher(voucher?.id, voucherUsed)
+    if (orderResult.error) await undo()
     const order = unwrap(orderResult)
 
     if (voucherUsed > 0) {
@@ -470,6 +506,11 @@ router.post(
           packages_used: voucherUsed,
         }),
       )
+    }
+
+    // The member's reward opens only for a friend's completed purchase that really used the code.
+    if (friend && quote.couponApplied && quote.total > 0) {
+      await recordReferral({ referrerId: friend.referrerId, friendId: user.id, orderId: order.id }).catch((err) => console.error('[friends] referral not saved', err))
     }
 
     const items = []

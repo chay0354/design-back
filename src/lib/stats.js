@@ -1,5 +1,5 @@
 import { withoutTestOrders } from './testOrders.js'
-import { fetchAll } from './supabaseAdmin.js'
+import { fetchAll, getAdmin } from './supabaseAdmin.js'
 
 /**
  * Admin dashboard statistics.
@@ -9,6 +9,7 @@ import { fetchAll } from './supabaseAdmin.js'
  *   two children and one room.
  * - A customer buying several packages is one customer with several purchases.
  * - Only paid orders count; cancelled and refunded orders are excluded.
+ * - Packages the studio gave for free are not sales: they are counted on their own.
  */
 
 export const STAT_AGE_BUCKETS = [
@@ -67,12 +68,28 @@ function emptySeries(from, to, granularity) {
   return keys
 }
 
+/** Which of these vouchers are gifts from the studio itself (none before the column exists). */
+export async function studioVoucherIds(ids) {
+  const wanted = [...new Set(ids.filter(Boolean))]
+  const found = new Set()
+  for (let i = 0; i < wanted.length; i += 200) {
+    const { data, error } = await getAdmin().from('gift_vouchers').select('id').eq('source', 'studio').in('id', wanted.slice(i, i + 200))
+    if (error) return new Set()
+    for (const row of data || []) found.add(row.id)
+  }
+  return found
+}
+
 /** Pure aggregation over already-loaded rows, so it can be tested without a database. */
 export function aggregate({ orders, items, priorOrders, submissions, events, archivedItems, from, to, granularity }) {
   const paid = orders.filter((o) => o.status === 'paid')
   const paidIds = new Set(paid.map((o) => o.id))
   const paidItems = items.filter((i) => paidIds.has(i.order_id))
-  const packageOrders = paid.filter((o) => o.kind === 'packages')
+  const studioIds = new Set(paid.filter((o) => o.studio_gift).map((o) => o.id))
+  const studioItems = paidItems.filter((i) => studioIds.has(i.order_id) && i.paid_by_voucher)
+  const soldItems = paidItems.filter((i) => !studioItems.includes(i))
+  const sold = paid.filter((o) => !(studioIds.has(o.id) && Number(o.total) === 0))
+  const packageOrders = sold.filter((o) => o.kind === 'packages')
   const voucherOrders = paid.filter((o) => o.kind === 'gift_voucher')
 
   const itemsByOrder = new Map()
@@ -91,26 +108,26 @@ export function aggregate({ orders, items, priorOrders, submissions, events, arc
     packageOrders.filter((o) => o.user_id && firstOrderByUser.get(o.user_id) !== o.id).map((o) => o.user_id),
   )
 
-  const revenue = round2(paid.reduce((sum, o) => sum + Number(o.total), 0))
-  const upgradeItems = paidItems.filter((i) => i.is_upgrade)
+  const revenue = round2(sold.reduce((sum, o) => sum + Number(o.total), 0))
+  const upgradeItems = soldItems.filter((i) => i.is_upgrade)
   const topPackages = {}
   const byTheme = {}
   const byColor = {}
-  for (const item of paidItems) {
+  for (const item of soldItems) {
     inc(topPackages, item.package_name || item.package_id)
     inc(byTheme, item.theme)
     inc(byColor, item.color_preference)
   }
 
   const sales = {
-    totalPurchases: paid.length,
+    totalPurchases: sold.length,
     packageOrders: packageOrders.length,
     voucherOrders: voucherOrders.length,
-    uniqueBuyers: new Set(paid.map((o) => o.user_id).filter(Boolean)).size,
+    uniqueBuyers: new Set(sold.map((o) => o.user_id).filter(Boolean)).size,
     revenue,
     voucherRevenue: round2(voucherOrders.reduce((sum, o) => sum + Number(o.total), 0)),
-    averageOrder: paid.length ? round2(revenue / paid.length) : 0,
-    packagesSold: paidItems.length,
+    averageOrder: sold.length ? round2(revenue / sold.length) : 0,
+    packagesSold: soldItems.length,
     firstPackagePurchases: firstPackageOrders.length,
     upgradePurchases: upgradeItems.length,
     multiRoomOrders: packageOrders.filter((o) => (itemsByOrder.get(o.id) || []).length > 1).length,
@@ -119,7 +136,9 @@ export function aggregate({ orders, items, priorOrders, submissions, events, arc
     ).length,
     couponOrders: packageOrders.filter((o) => o.coupon_id).length,
     voucherRedemptionOrders: packageOrders.filter((o) => o.voucher_packages_used > 0).length,
-    newPackageRevenue: round2(paidItems.filter((i) => !i.is_upgrade).reduce((s, i) => s + Number(i.price), 0)),
+    studioGiftOrders: studioIds.size,
+    studioGiftPackages: studioItems.length,
+    newPackageRevenue: round2(soldItems.filter((i) => !i.is_upgrade).reduce((s, i) => s + Number(i.price), 0)),
     upgradeRevenue: round2(upgradeItems.reduce((s, i) => s + Number(i.price), 0)),
     topPackages: sortedEntries(topPackages, 10),
     byTheme: sortedEntries(byTheme, 12),
@@ -191,7 +210,7 @@ export function aggregate({ orders, items, priorOrders, submissions, events, arc
     sharedRooms: paidItems.filter((i) => (i.children || []).length > 1).length,
     familiesMultipleRooms: Object.values(roomsByUser).filter((set) => set.size > 1).length,
     returningCustomers: returningCustomers.size,
-    upgradesForExistingRooms: upgradeItems.length,
+    upgradesForExistingRooms: paidItems.filter((i) => i.is_upgrade).length,
     archivedPackages: archivedItems.length,
   }
 
@@ -241,11 +260,13 @@ async function loadPeriod(from, to) {
   const orders = await withoutTestOrders(
     await fetchAll('orders', (q) =>
       q
-        .select('id, user_id, kind, status, total, coupon_id, voucher_packages_used, created_at')
+        .select('id, user_id, kind, status, total, coupon_id, voucher_id, voucher_packages_used, created_at')
         .gte('created_at', fromIso)
         .lt('created_at', toIso),
     ),
   )
+  const studio = await studioVoucherIds(orders.map((o) => o.voucher_id))
+  for (const order of orders) order.studio_gift = studio.has(order.voucher_id)
   const orderIds = orders.map((o) => o.id)
   const items = []
   for (let i = 0; i < orderIds.length; i += 200) {
@@ -253,7 +274,7 @@ async function loadPeriod(from, to) {
     items.push(
       ...(await fetchAll('order_items', (q) =>
         q
-          .select('id, order_id, user_id, room_id, package_id, package_name, theme, color_preference, children, price, discount_type, is_upgrade')
+          .select('id, order_id, user_id, room_id, package_id, package_name, theme, color_preference, children, price, discount_type, paid_by_voucher, is_upgrade')
           .in('order_id', chunk),
       )),
     )

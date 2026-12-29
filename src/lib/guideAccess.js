@@ -39,7 +39,7 @@ export async function guidesFor(user) {
     ageGroups,
     // Without entitlement only the titles show (so the toolbox can say what opens with a purchase).
     guides: list.map((g) => (entitled && allowed(g) ? g : { id: g.id, title: g.title, subtitle: g.subtitle, summary: g.summary, body: '', locked: true })),
-    videos: entitled && Array.isArray(videos) ? videos : [],
+    videos: entitled && Array.isArray(videos) ? videos.filter((v) => v?.published !== false || user.isAdmin === true) : [],
     // Structured guides (live text; pictures via /api/rooms/guide-asset).
     structured: entitled ? { 'main-wall': MAIN_WALL_GUIDE, ...(corners ? { corners: { ...corners, open } } : {}) } : {},
   }

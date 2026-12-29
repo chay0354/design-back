@@ -4,9 +4,8 @@ import { HttpError, route } from '../lib/http.js'
 import { generateWithFallback } from '../lib/geminiModels.js'
 import { assistantPrompt, cleanReply, pageType, SUGGESTIONS } from '../lib/assistant/prompt.js'
 import { rateLimiter } from '../lib/rateLimit.js'
-import { getSetting } from '../lib/settings.js'
-import { isOpen } from '../lib/ella/ella.js'
-import { FAQ } from '../lib/helpFaq.js'
+import { faqText } from '../lib/assistant/faqText.js'
+import { liveFeatures } from '../lib/liveFeatures.js'
 
 /**
  * Petite Assistant — the site's customer-service bot (handoff V2, 20.12.2026).
@@ -32,22 +31,18 @@ export async function siteTexts() {
   return textsCache.texts
 }
 
-/** The FAQ as the site shows it now: the admin's edited wording wins over the built-in text. */
-export function faqText(texts = {}) {
-  return FAQ.map((section) => {
-    const items = section.items.map((item, i) => {
-      const key = `faq.${section.id}.${i}`
-      const q = texts[`${key}.q`] || item.q
-      const a = item.a.map((p, j) => texts[`${key}.a${j}`] || p).join(' ')
-      return `ש: ${q}\nת: ${a}`
-    })
-    return `## ${section.title}\n${items.join('\n\n')}`
-  }).join('\n\n')
+export { faqText }
+export function systemPrompt({ texts = {}, page = '', live } = {}) {
+  return assistantPrompt({ texts, page, live })
 }
 
-export function systemPrompt({ texts = {}, page = '', ellaOpen } = {}) {
-  return assistantPrompt({ texts, page, ellaOpen })
-}
+/** What is really open now, so texts that mention it appear only then. */
+router.get(
+  '/live',
+  route(async (_req, res) => {
+    res.set('Cache-Control', 'public, max-age=60').json(await liveFeatures())
+  }),
+)
 
 router.get(
   '/suggestions',
@@ -69,12 +64,12 @@ router.post(
 
     const texts = await siteTexts()
     const page = String(req.body?.page || '').slice(0, 120)
-    // Petite Assistant says Ella is available only when she really is.
-    const ellaOpen = await getSetting('ella').then(isOpen, () => false)
+    // Petite Assistant says a feature is available only when it really is.
+    const live = await liveFeatures()
     const { json } = await generateWithFallback(
       'text',
       {
-        systemInstruction: { parts: [{ text: systemPrompt({ texts, page, ellaOpen }) }] },
+        systemInstruction: { parts: [{ text: systemPrompt({ texts, page, live }) }] },
         contents: messages.map((m) => ({ role: m.role, parts: [{ text: m.text }] })),
         generationConfig: { temperature: 0.2 },
       },

@@ -47,6 +47,14 @@ router.put('/magazine/subscription',requireUser,route(async(req,res)=>{if(typeof
 router.get('/magazine/unsubscribe',route(async(req,res)=>{const token=String(req.query.token||'');if(!/^[0-9a-f-]{36}$/i.test(token))throw new HttpError(400,'Invalid token');res.type('html').send('<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><title>Petite Dreams</title><form method="post" action="?token='+token+'"><button type="submit">אישור הסרה מהניוזלטר</button></form></html>')}))
 router.post('/magazine/unsubscribe',route(async(req,res)=>{const token=String(req.query.token||'');if(!/^[0-9a-f-]{36}$/i.test(token))throw new HttpError(400,'Invalid token');unwrap(await getAdmin().from('magazine_subscriptions').update({subscribed:false,updated_at:new Date().toISOString()}).eq('unsubscribe_token',token));res.type('html').send('<html lang="he" dir="rtl"><meta charset="utf-8">ההסרה מהניוזלטר בוצעה.</html>')}))
 
+/** Supplier benefits the studio published, for club members. */
+router.get('/benefits', requireUser, route(async (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store')
+  const { entitled } = await guidesFor(req.user)
+  const all = entitled ? await getSetting('supplier_benefits').catch(() => []) : []
+  res.json({ benefits: (Array.isArray(all) ? all : []).filter((b) => b.published).map(({ published, ...b }) => b) })
+}))
+
 router.get('/magazine', requireUser, route(async (req,res)=>{
   const db=getAdmin()
   const profile=unwrap(await db.from('petite_profiles').select('children,family,purchased_packages').eq('id',req.user.id).maybeSingle())

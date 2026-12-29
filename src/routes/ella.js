@@ -8,7 +8,7 @@ import { ageToday, kidsOf } from '../lib/family.js'
 import { rateLimiter } from '../lib/rateLimit.js'
 import { answerScenario, SCENARIOS } from '../lib/ella/qa.js'
 import { siteTexts } from './help.js'
-import { cornersOpen } from '../lib/guides/corners.js'
+import { liveFeatures } from '../lib/liveFeatures.js'
 import { normalizeImage } from '../lib/roomVisualizer.js'
 import { approveMany, checklistDone, decide, ellaAnswer, ellaPrompt, isOpen, knowledge, missingCore, savedChoices, SCREENS, keepNote, keptNotes, ownPick } from '../lib/ella/ella.js'
 
@@ -47,8 +47,12 @@ async function roomPhoto(value, allowed) {
 }
 const FAILED = 'לא הצלחתי להשלים את התשובה. אפשר לנסות שוב.'
 const publicRoom = (x) => ({ id: x.id, packageId: x.package_id, name: x.package_snapshot?.name || x.package_name || x.theme || '', children: x.kids.map((c) => c.name).filter(Boolean) })
-/** Photos are on unless the studio turned them off; voice waits for the studio's own check on real devices. */
-const gates = (current, preview) => ({ photos: preview || current.photos !== false, voice: preview || current.voice === true })
+/** Photos are on unless the studio turned them off. Dictation and reading aloud are switched separately, each after the studio's own check on real devices. */
+const gates = (current, preview) => ({
+  photos: preview || current.photos !== false,
+  dictation: preview || (current.dictation ?? current.voice) === true,
+  playback: preview || (current.playback ?? current.voice) === true,
+})
 const state = async () => (await getSetting('ella')) || {}
 
 router.get('/status', requireUser, route(async (req, res) => {
@@ -78,14 +82,15 @@ router.post('/chat', requireUser, route(async (req, res) => {
   const workspace = room ? unwrap(await getAdmin().from('room_workspace').select('kind, payload').eq('user_id', req.user.id).eq('room_key', room.id).in('kind', ['basket', 'mix', 'checklist', 'notes'])) : []
   const live = room ? { kids: room.kids, choices: savedChoices(room, workspace || []), done: checklistDone(room, workspace || []), kept: keptNotes(workspace || []) } : {}
   if (Object.hasOwn(SCREENS, String(req.body?.screen))) live.screen = SCREENS[req.body.screen]
-  const [texts, corners] = await Promise.all([siteTexts(), cornersOpen()])
+  const [texts, features] = await Promise.all([siteTexts(), liveFeatures()])
+  const { corners } = features
   const contents = messages.map((m) => ({ role: m.role, parts: [{ text: m.text }] }))
   // The photo goes with this one question only; it is not stored anywhere.
   if (photo) contents.at(-1).parts.push({ inlineData: photo })
   const { json } = await generateWithFallback(
     'advice',
     {
-      systemInstruction: { parts: [{ text: ellaPrompt({ state: current, item: room, live, preview, texts, can: { ...gates(current, preview), corners } }) }] },
+      systemInstruction: { parts: [{ text: ellaPrompt({ state: current, item: room, live, preview, texts, can: { ...features, ...gates(current, preview) } }) }] },
       contents,
       generationConfig: { temperature: 0.3, responseMimeType: 'application/json' },
     },
@@ -122,7 +127,7 @@ router.post('/knowledge/approve', requireAdmin, route(async (req, res) => {
 }))
 router.post('/gates', requireAdmin, route(async (req, res) => {
   const next = { ...(await state()) }
-  for (const key of ['photos', 'voice']) if (typeof req.body?.[key] === 'boolean') next[key] = req.body[key]
+  for (const key of ['photos', 'dictation', 'playback']) if (typeof req.body?.[key] === 'boolean') next[key] = req.body[key]
   await setSetting('ella', next)
   res.json(adminView(next))
 }))

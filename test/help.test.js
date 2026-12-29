@@ -5,8 +5,18 @@ import { cleanReply, EMAIL_CTA, gatesFrom, pageType } from '../src/lib/assistant
 import { BUSINESS, TECHNICAL } from '../src/lib/assistant/knowledge.js'
 
 test('help bot: the FAQ uses the admin wording when edited', () => {
-  const edited = faqText({ 'faq.package.0.q': 'שאלה ערוכה?' })
+  const edited = faqText({ 'faq2.package.included.q': 'שאלה ערוכה?', 'faq.package.0.q': 'ניסוח ישן' })
   assert.match(edited, /שאלה ערוכה\?/)
+  assert.doesNotMatch(edited, /ניסוח ישן/)
+})
+
+test('one source: the FAQ and the terms as edited in the admin reach the assistant, and unpublished content is not mentioned', () => {
+  const texts = { 'terms.7.0': 'תנאי ביטול שנערכו בניהול.', 'faq2.purchase.validity.a0': 'תוקף שנערך בניהול.' }
+  const closed = systemPrompt({ texts, live: { ella: false, masterclass: false, edit: false, corners: false } })
+  assert.match(closed, /תנאי ביטול שנערכו בניהול/)
+  assert.match(closed, /תוקף שנערך בניהול/)
+  assert.doesNotMatch(faqText(texts, {}), /Masterclass|מי זאת אלה/)
+  assert.match(faqText(texts, { ella: true, masterclass: true }), /Masterclass[\s\S]*מי זאת אלה/)
 })
 
 test('assistant: loads both knowledge modules (154 business + 59 technical intents)', () => {

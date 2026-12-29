@@ -13,11 +13,11 @@ const approveCore = () => RECORDS.filter((x) => x.core).reduce((s, x) => decide(
 
 const words = (o) => ellaPrompt({ item, ...o }).split('## ידע מקצועי')[1]
 
-test('ella: the 56 records of V1.3 arrive complete, in 15 domains, and every one starts as a draft', () => {
+test('ella: the 56 records arrive complete, in 15 domains, and every one starts as a draft', () => {
   assert.equal(RECORDS.length, 56)
   assert.equal(new Set(RECORDS.map((x) => x.id)).size, 56)
   assert.equal(new Set(RECORDS.map((x) => x.domain)).size, 15)
-  for (const x of RECORDS) assert.ok(x.topic && x.source && x.version.startsWith('1.3.') && x.text && x.never && x.example && x.ages.length && ['decided', 'review'].includes(x.kind), x.id)
+  for (const x of RECORDS) assert.ok(x.topic && x.source && /^1\.(3|4)\./.test(x.version) && x.text && x.never && x.example && x.ages.length && ['decided', 'review'].includes(x.kind), x.id)
   assert.ok(knowledge().every((x) => x.status === 'draft' && x.domainName))
 })
 
@@ -110,8 +110,8 @@ test('ella: cards and buttons are only this room’s own; anything invented is d
 })
 
 test('petite assistant follows Ella’s real state', () => {
-  assert.notEqual(systemPrompt({ ellaOpen: true }), systemPrompt({ ellaOpen: false }))
-  assert.equal(systemPrompt({}), systemPrompt({ ellaOpen: false }))
+  assert.notEqual(systemPrompt({ live: { ella: true } }), systemPrompt({ live: { ella: false } }))
+  assert.equal(systemPrompt({}), systemPrompt({ live: { ella: false } }))
 })
 
 test('chat limiter counts per person and forgets after the window', () => {
@@ -122,7 +122,7 @@ test('chat limiter counts per person and forgets after the window', () => {
 test('ella: My Room Story is live, and photo / voice / corners follow what is really open', () => {
   const line = (prompt, id) => prompt.split('\n').slice(prompt.split('\n').findIndex((l) => l.startsWith(`[${id}]`))).slice(0, 2).join(' ')
   const off = ellaPrompt({ item })
-  const on = ellaPrompt({ item, can: { photos: true, voice: true, corners: true } })
+  const on = ellaPrompt({ item, can: { photos: true, dictation: true, corners: true } })
   assert.doesNotMatch(line(off, 'B112'), /לא פעיל כרגע/)
   for (const id of ['B127', 'B128', 'B079']) {
     assert.match(line(off, id), /לא פעיל כרגע/)

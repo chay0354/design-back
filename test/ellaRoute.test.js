@@ -87,7 +87,7 @@ test('ella api: closed to everyone but the staff preview until the core is appro
   assert.equal((await call('buyer', '/gates', { photos: false })).status, 403)
   assert.equal((await call('admin', '/gates', { photos: false })).body.photos, false)
   assert.equal((await call('buyer', '/chat', ask({ roomId: 'r1', photo }))).status, 403)
-  assert.deepEqual((({ photos, voice }) => [photos, voice])((await call('admin', '/gates', { photos: true })).body), [true, false])
+  assert.deepEqual((({ photos, dictation, playback }) => [photos, dictation, playback])((await call('admin', '/gates', { photos: true, dictation: true })).body), [true, true, false])
   assert.equal((await call('buyer', '/status')).body.photos, true)
   assert.equal((await call('buyer', '/chat', ask({ roomId: 'r1', photo, screen: 'mix' }))).status, 200)
   assert.equal(db.sent.contents.at(-1).parts[1].inlineData.mimeType, 'image/jpeg')

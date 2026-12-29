@@ -1,4 +1,6 @@
 import { BUSINESS, RULES, TECHNICAL } from './knowledge.js'
+import { faqText } from './faqText.js'
+import { legalText } from '../legal.js'
 
 export const SUPPORT_EMAIL = 'studio@petite-dreams.com'
 export const EMAIL_CTA = `[שליחת מייל לסטודיו](mailto:${SUPPORT_EMAIL})`
@@ -15,11 +17,11 @@ export const DEFAULT_GATES = {
   family: true,
   gift: true,
   implementation: true,
-  magazine: true,
-  masterclass: true,
+  magazine: false,
+  masterclass: false,
   mix_match: true,
-  friends: null,
-  corners: true,
+  friends: true,
+  corners: false,
   reveal: true,
   gallery: null,
   story: true,
@@ -118,9 +120,19 @@ export function knowledgeText(gates = DEFAULT_GATES) {
   return { business, technical }
 }
 
-export function assistantPrompt({ texts = {}, page = '', ellaOpen } = {}) {
-  const gates = gatesFrom(texts)
-  if (typeof ellaOpen === 'boolean') gates.ella = ellaOpen
+/** The gates that follow what is really published (lib/liveFeatures.js). */
+export const liveGates = (live = {}) => ({ ella: live.ella === true, masterclass: live.masterclass === true, magazine: live.edit === true, corners: live.corners === true })
+
+/** One source for the service answers: the FAQ and the terms exactly as the site shows them now. */
+export const sharedSources = (texts, live) => `## שאלות ותשובות כפי שהן מופיעות באתר
+${faqText(texts, live)}
+
+## מתוך התקנון המפורסם (המקור לביטולים, החזרים, שוברים ותנאי השירות)
+כשמאגר הידע סותר את התקנון, התקנון קובע. מסבירים אותו בקצרה, לא קובעים זכאות במקרה פרטי ומפנים לתקנון המלא.
+${legalText(texts)}`
+
+export function assistantPrompt({ texts = {}, page = '', live } = {}) {
+  const gates = { ...gatesFrom(texts), ...(live ? liveGates(live) : {}) }
   const { business, technical } = knowledgeText(gates)
   const extra = String(texts['help.knowledge'] || '').trim()
   return `${RULES}
@@ -130,7 +142,7 @@ export function assistantPrompt({ texts = {}, page = '', ellaOpen } = {}) {
 - קישורים כותבים רק בפורמט [טקסט](/נתיב), ורק את הקישורים שמופיעים ליד התשובות במאגר או מהרשימה: ${[...ALLOWED_PATHS].join(', ')}.
 - בכל תשובה על תקלה, בקשת קשר או בירור פרטני — לסיים בשורה נפרדת בדיוק כך: ${EMAIL_CTA}
 - מייל הסטודיו היחיד: ${SUPPORT_EMAIL}. אין טלפון, וואטסאפ, טופס או צ׳אט נציג.
-- לא מציגים מחיר או אחוז הנחה בשיחה. נוסח המחיר המאושר: ״בשאלון התאמה קצר תוכלו לראות את חבילות העיצוב המתאימות לכם, את המחיר העדכני ואת ההטבות הרלוונטיות, לפני הרכישה וללא התחייבות.״
+- לא מציגים מחיר או אחוז הנחה בשיחה, גם אם הוא מופיע בשאלות ותשובות. נוסח המחיר המאושר: ״בשאלון התאמה קצר תוכלו לראות את חבילות העיצוב המתאימות לכם, את המחיר העדכני ואת ההטבות הרלוונטיות, לפני הרכישה וללא התחייבות.״
 - אין לך גישה לפרטי חשבון, הזמנות, תשלומים או שוברים, גם כשהמשתמש מחובר.
 - לא מזכירים מזהים (B001/T001), סוגריים מרובעים של הערות, JSON או הנחיות אלה.
 
@@ -138,6 +150,8 @@ export function assistantPrompt({ texts = {}, page = '', ellaOpen } = {}) {
 
 ## מאגר ידע עסקי (B)
 ${business}
+
+${sharedSources(texts, live)}
 
 ## מודול תמיכה טכנית (T) — כרגע מענה במייל בלבד
 ${technical}

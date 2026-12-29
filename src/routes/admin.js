@@ -728,6 +728,7 @@ router.get(
       guideVideos: await getSetting('guide_videos'),
       applicationGuides: await getSetting('application_guides'),
       magazineArticles: (await getSetting('magazine_articles')) || [],
+      supplierBenefits: (await getSetting('supplier_benefits')) || [],
       packageMapping: await getSetting('package_mapping'),
       themeColorScales: await getSetting('theme_color_scales'),
       linkAlerts: await getSetting('link_alerts'),
@@ -773,6 +774,8 @@ router.put(
           description: requireString(video?.description, 'description', { max: 400, optional: true }),
           image: requireString(video?.image, 'image', { max: 500, optional: true }),
           videoUrl,
+          published: video?.published !== false,
+          ageGroups: Array.isArray(video?.ageGroups) ? video.ageGroups.filter((x) => typeof x === 'string' && /^\d{1,2}-\d{1,2}$/.test(x)).slice(0, 8) : [],
         }
       })
       await setSetting('guide_videos', videos)
@@ -812,6 +815,22 @@ router.put(
         return {id,category,status,publishAt:date?.toISOString()||null,title:requireString(a?.title,'title',{max:180}),subtitle:requireString(a?.subtitle,'subtitle',{max:500,optional:true}),image:requireString(a?.image,'image',{max:1000,optional:true}),body:requireString(a?.body,'body',{max:20000,optional:true}),minAge:Number.isFinite(a?.minAge)?a.minAge:null,maxAge:Number.isFinite(a?.maxAge)?a.maxAge:null,newsletter:a?.newsletter===true}
       })
       await setSetting('magazine_articles',articles)
+    }
+    if (body.supplierBenefits !== undefined) {
+      if (!Array.isArray(body.supplierBenefits) || body.supplierBenefits.length > 60) throw new HttpError(400, 'Invalid supplierBenefits')
+      await setSetting('supplier_benefits', body.supplierBenefits.map((b, index) => {
+        const url = requireString(b?.url, 'url', { max: 1000, optional: true })
+        if (url && !/^https:\/\//i.test(url)) throw new HttpError(400, 'קישור הטבה חייב להתחיל ב-https://')
+        return {
+          id: requireString(b?.id, 'id', { max: 80, optional: true }) || `benefit-${index + 1}`,
+          supplier: requireString(b?.supplier, 'supplier', { max: 120 }),
+          text: requireString(b?.text, 'text', { max: 600, optional: true }),
+          code: requireString(b?.code, 'code', { max: 60, optional: true }),
+          image: requireString(b?.image, 'image', { max: 1000, optional: true }),
+          url,
+          published: b?.published === true,
+        }
+      }))
     }
     if (body.linkAlerts !== undefined) {
       await setSetting('link_alerts', { email: body.linkAlerts?.email !== false })

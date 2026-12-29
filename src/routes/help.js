@@ -21,7 +21,7 @@ const MAX_CHARS = 1200
 const limited = rateLimiter(30, 10 * 60 * 1000)
 
 let textsCache = { at: 0, texts: {} }
-async function siteTexts() {
+export async function siteTexts() {
   if (Date.now() - textsCache.at < 60_000) return textsCache.texts
   try {
     const { data } = await getAdmin().from('app_packages').select('data').eq('id', 'catalog:site-texts').maybeSingle()

@@ -20,7 +20,8 @@ async function server(t) {
     if (url.hostname === '127.0.0.1') return real(input, init)
     if (url.hostname !== 'db.test') {
       if (/generateContent/.test(url.pathname)) {
-        db.prompts.push(JSON.parse(init.body).systemInstruction.parts[0].text)
+        db.sent = JSON.parse(init.body)
+        db.prompts.push(db.sent.systemInstruction.parts[0].text)
         return json({ candidates: [{ content: { parts: [{ text: 'הייתי מתחילה בשטיח. [x](https://evil.example)' }] } }] })
       }
       return json({ models: [{ name: 'models/gemini-flash-latest', supportedGenerationMethods: ['generateContent'] }] })
@@ -58,7 +59,7 @@ test('ella api: closed to everyone but the staff preview until the core is appro
   assert.equal((await call('buyer', '/enabled', { enabled: true })).status, 403)
   const staff = await call('admin', '/chat', ask({ preview: true }))
   assert.equal(staff.status, 200)
-  assert.match(db.prompts.at(-1), /ELLA-SAFETY/)
+  assert.match(db.prompts.at(-1), /\[SAFE-01\]/)
   assert.equal((await call('admin', '/enabled', { enabled: true })).status, 409)
 
   for (const x of RECORDS.filter((r) => r.core)) assert.equal((await call('admin', '/knowledge/' + x.id, { status: 'approved' })).status, 200)
@@ -69,9 +70,28 @@ test('ella api: closed to everyone but the staff preview until the core is appro
   const ok = await call('buyer', '/chat', ask({ roomId: 'r1' }))
   assert.deepEqual([ok.status, ok.body.reply], [200, 'הייתי מתחילה בשטיח. x'])
   assert.match(db.prompts.at(-1), /חבילה r1/)
-  assert.doesNotMatch(db.prompts.at(-1), /ELLA-BUDGET/)
+  assert.doesNotMatch(db.prompts.at(-1), /\[STORE-01\]/)
   assert.equal((await call('buyer', '/chat', ask({ roomId: 'r2' }))).status, 403)
   assert.equal((await call('buyer', '/chat', ask({ roomId: 'r3' }))).status, 403)
   assert.equal((await call('guest', '/chat', ask())).status, 403)
   assert.equal((await call('buyer', '/chat', { messages: [] })).status, 400)
+
+  // A photo: refused until the studio turns it on, re-encoded, sent with the question, never with a wrong type.
+  const { default: sharp } = await import('sharp')
+  const png = await sharp({ create: { width: 40, height: 30, channels: 3, background: '#9A9F80' } }).png().toBuffer()
+  const photo = 'data:image/png;base64,' + png.toString('base64')
+  assert.equal((await call('buyer', '/chat', ask({ roomId: 'r1', photo }))).status, 403)
+  assert.equal((await call('buyer', '/photos', { enabled: true })).status, 403)
+  assert.equal((await call('admin', '/photos', { enabled: true })).body.photos, true)
+  assert.equal((await call('buyer', '/status')).body.photos, true)
+  assert.equal((await call('buyer', '/chat', ask({ roomId: 'r1', photo, screen: 'mix' }))).status, 200)
+  assert.equal(db.sent.contents.at(-1).parts[1].inlineData.mimeType, 'image/jpeg')
+  assert.match(db.prompts.at(-1), /נפתחה השיחה: Mix & Match/)
+  assert.equal((await call('buyer', '/chat', ask({ roomId: 'r1', photo: 'data:text/html;base64,AAAA' }))).status, 400)
+
+  // Several records at once.
+  assert.equal((await call('buyer', '/knowledge/approve', { seen: {} })).status, 403)
+  const seen = Object.fromEntries(RECORDS.filter((r) => r.kind === 'decided').map((r) => [r.id, r.version + '.0']))
+  const after = (await call('admin', '/knowledge/approve', { seen })).body
+  assert.ok(after.records.filter((r) => r.kind === 'decided').every((r) => r.status === 'approved'))
 })

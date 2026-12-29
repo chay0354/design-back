@@ -37,6 +37,10 @@ async function server(t) {
       if (init.method === 'POST') { db.ella = JSON.parse(init.body).value; return json([], 201) }
       return json(db.ella ? [{ value: db.ella }] : [])
     }
+    if (url.pathname.endsWith('/room_workspace')) {
+      if (init.method === 'POST') { db.notes = JSON.parse(init.body).payload; return json([], 201) }
+      return json(db.notes ? [{ kind: 'notes', payload: db.notes }] : [])
+    }
     return json([])
   })
   const http = app.listen(0, '127.0.0.1')
@@ -76,18 +80,36 @@ test('ella api: closed to everyone but the staff preview until the core is appro
   assert.equal((await call('guest', '/chat', ask())).status, 403)
   assert.equal((await call('buyer', '/chat', { messages: [] })).status, 400)
 
-  // A photo: refused until the studio turns it on, re-encoded, sent with the question, never with a wrong type.
+  // A photo: refused when the studio turned it off, re-encoded, sent with the question, never with a wrong type.
   const { default: sharp } = await import('sharp')
   const png = await sharp({ create: { width: 40, height: 30, channels: 3, background: '#9A9F80' } }).png().toBuffer()
   const photo = 'data:image/png;base64,' + png.toString('base64')
+  assert.equal((await call('buyer', '/gates', { photos: false })).status, 403)
+  assert.equal((await call('admin', '/gates', { photos: false })).body.photos, false)
   assert.equal((await call('buyer', '/chat', ask({ roomId: 'r1', photo }))).status, 403)
-  assert.equal((await call('buyer', '/photos', { enabled: true })).status, 403)
-  assert.equal((await call('admin', '/photos', { enabled: true })).body.photos, true)
+  assert.deepEqual((({ photos, voice }) => [photos, voice])((await call('admin', '/gates', { photos: true })).body), [true, false])
   assert.equal((await call('buyer', '/status')).body.photos, true)
   assert.equal((await call('buyer', '/chat', ask({ roomId: 'r1', photo, screen: 'mix' }))).status, 200)
   assert.equal(db.sent.contents.at(-1).parts[1].inlineData.mimeType, 'image/jpeg')
   assert.match(db.prompts.at(-1), /נפתחה השיחה: Mix & Match/)
   assert.equal((await call('buyer', '/chat', ask({ roomId: 'r1', photo: 'data:text/html;base64,AAAA' }))).status, 400)
+
+  // Keeping a recommendation: only something of this room, only in this account's room, next to what is already written there.
+  db.items[0].package_snapshot.shoppingCategories = [{ items: [{ name: 'שטיח' }] }]
+  db.notes = { self: ['למדוד', ''], tasks: [], measures: [] }
+  assert.equal((await call('buyer', '/keep', { roomId: 'r2', name: 'שטיח' })).status, 403)
+  assert.equal((await call('buyer', '/keep', { roomId: 'r1', name: 'ספה' })).status, 400)
+  assert.equal((await call('buyer', '/keep', { roomId: 'r1', name: 'שטיח' })).status, 200)
+  assert.equal((await call('buyer', '/keep', { roomId: 'r1', name: 'שטיח' })).status, 200)
+  assert.deepEqual(db.notes.self, ['למדוד', 'בחירה מהשיחה עם Ella: שטיח'])
+  await call('buyer', '/chat', ask({ roomId: 'r1' }))
+  assert.match(db.prompts.at(-1), /לשמור בפתקי החדר \(לא רכישה ולא יישום\): שטיח/)
+
+  // The studio's scenarios: staff only; an unreadable check never counts as a pass.
+  assert.equal((await call('buyer', '/scenarios')).status, 403)
+  assert.equal((await call('admin', '/scenarios')).body.scenarios.length, 338)
+  assert.equal((await call('admin', '/scenarios/NOPE', {})).status, 404)
+  assert.equal((await call('admin', '/scenarios/KB-001', {})).body.pass, false)
 
   // Several records at once.
   assert.equal((await call('buyer', '/knowledge/approve', { seen: {} })).status, 403)

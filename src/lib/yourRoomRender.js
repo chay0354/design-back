@@ -7,7 +7,7 @@ import { changePrompt, checkPrompt, firstPrompt } from './yourRoomPrompt.js'
 /** The function itself stops at 120 seconds; the picture, its check and the upload fit under this. */
 const BUDGET_MS = 106 * 1000
 const CHECK_MS = 14 * 1000
-const MAX_FIXED_IMAGES = 6
+const MAX_FIXED_IMAGES = 24
 const RATIOS = { '1:1': 1, '5:4': 5 / 4, '4:3': 4 / 3, '3:2': 3 / 2, '16:9': 16 / 9, '4:5': 4 / 5, '3:4': 3 / 4, '2:3': 2 / 3, '9:16': 9 / 16 }
 
 export const nearestRatio = (width, height) =>
@@ -36,7 +36,7 @@ async function paint(parts, ratio, timeoutMs) {
   const { json, model } = await generateWithFallback(
     'image',
     { contents: [{ role: 'user', parts }], generationConfig: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: ratio } } },
-    { timeoutMs, timeoutMessage: 'ההדמיה לקחה יותר מדי זמן. התמונה והבחירות נשמרו, אפשר לנסות שוב.', errorMessage: FAILED },
+    { privateContext:true, timeoutMs, timeoutMessage: 'ההדמיה לקחה יותר מדי זמן. התמונה והבחירות נשמרו, אפשר לנסות שוב.', errorMessage: FAILED },
   )
   const image = (json.candidates?.[0]?.content?.parts || []).find((p) => p.inlineData?.data)?.inlineData
   if (!image) {
@@ -47,7 +47,7 @@ async function paint(parts, ratio, timeoutMs) {
 }
 
 /** '' when the picture may be shown; otherwise why not. */
-async function reject({ output, photo, hero, previous, room, ages, changed, ratio, timeoutMs }) {
+async function reject({ output, photo, hero, previous, room, ages, changed, ratio, timeoutMs, manifest, refs }) {
   const { width, height } = await sharp(output.buffer).metadata()
   if (Math.abs(Math.log(width / height / RATIOS[ratio])) > 0.15) return 'frame'
   if (hero && !changed) {
@@ -58,43 +58,51 @@ async function reject({ output, photo, hero, previous, room, ages, changed, rati
   const { json } = await generateWithFallback(
     'text',
     {
-      contents: [{ role: 'user', parts: [{ text: checkPrompt({ room, ages, changed }) }, { inlineData: photo }, { inlineData: shown }, ...(changed && previous ? [{ inlineData: previous }] : [])] }],
+      contents: [{ role: 'user', parts: [{ text: checkPrompt({ room, ages, changed, manifest, refs:refs.map(x=>x.item.name) }) }, { inlineData: photo }, { inlineData: shown }, ...(changed && previous ? [{ inlineData: previous }] : []), ...refs.flatMap(x=>[{text:`Product reference: ${x.item.name}`},{inlineData:x.image}])] }],
       generationConfig: { temperature: 0, responseMimeType: 'application/json' },
     },
-    { timeoutMs },
+    { privateContext:true, timeoutMs },
   )
   let answer
   try { answer = JSON.parse((json.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').replace(/^```json|```$/g, '')) } catch { throw new HttpError(502, FAILED) }
-  const failed = ['sameRoom', 'openingsKept', 'furnitureOk', 'photoreal', 'onlyRequestedChanges'].filter((k) => answer?.[k] !== true)
-  return failed.length ? `${failed.join(', ')}: ${String(answer?.reason || '').slice(0, 200)}` : ''
+  const failed = ['sameRoom', 'openingsKept', 'furnitureOk', 'photoreal', 'onlyRequestedChanges','bedsOk','productFidelity','wallOk','noObviousRisk','physicalPlausibility'].filter((k) => answer?.[k] !== true)
+  return failed.length ? failed.join(', ') : ''
 }
 
 /**
  * One visualization: the first picture of a room, or (changed) an edit of the last one with only the changed groups.
  * Checked before it is returned; one more try when there is time, otherwise an honest failure.
  */
-export async function renderRoom({ manifest, room, ages, photo, hero, previous, changed }) {
+export async function renderRoom({ manifest, room, ages, photo, hero, previous, changed, assessment, previousManifest }) {
   const started = Date.now()
   const left = () => BUDGET_MS - (Date.now() - started)
   const { width, height } = await sharp(bytes(photo)).metadata()
   const ratio = nearestRatio(width, height)
   const edit = Boolean(changed?.length && previous)
-  const wanted = edit ? manifest.chosen.filter((c) => changed.some((g) => g.key === c.key)) : manifest.chosen
-  const [chosen, fixed] = await Promise.all([references(wanted, true), edit ? [] : references(manifest.fixed.filter((f) => /^https?:\/\//.test(f.image)).slice(0, MAX_FIXED_IMAGES), false)])
+  const wanted = manifest.chosen
+  if(manifest.fixed.filter(f=>/^https?:\/\//.test(f.image)).length>MAX_FIXED_IMAGES)throw new HttpError(422,'קיימים יותר פריטי ייחוס מכפי שניתן לבדוק בהדמיה אחת. נדרשת בדיקת סטודיו.')
+  const oldItems=edit&&previousManifest?previousManifest.chosen.filter(c=>changed.some(g=>g.key===c.key)):[]
+  const [chosen, fixed, oldRefs] = await Promise.all([references(wanted, true), references(manifest.fixed.filter((f) => /^https?:\/\//.test(f.image)).slice(0, MAX_FIXED_IMAGES), true),references(oldItems,true)])
   const parts = [
-    { text: edit ? changePrompt({ manifest, changed }) : firstPrompt({ manifest, room, ages }) },
+    { text: edit ? changePrompt({ manifest, changed }) : firstPrompt({ manifest, room, ages, assessment }) },
     { text: 'original_room_photo:' }, { inlineData: photo },
     ...(edit ? [{ text: 'last accepted personal visualization:' }, { inlineData: previous }] : []),
     ...(!edit && hero ? [{ text: 'Package reference picture. A source for the styling, wall treatment and composition only. It is a different room: never copy its architecture, camera or furniture. The chosen options below replace what it shows.' }, { inlineData: hero }] : []),
+    ...oldRefs.flatMap(({item,image})=>[{text:`Previous option reference (replace only): ${item.name}`},{inlineData:image}]),
     ...[...chosen, ...fixed].flatMap(({ item, image }) => [{ text: `Reference for: ${item.name}` }, { inlineData: image }]),
   ]
+  if(assessment?.status==='APPROX_VISUAL_ONLY' && room.profile.scenario!=='existing') {
+    const {json}=await generateWithFallback('text',{contents:[{role:'user',parts:[{text:'Preflight only, never infer measurements. Is the visible scene sufficient to illustrate the requested changes without apparent safety risk or invented geometry? Return JSON {"adequate":boolean,"noObviousRisk":boolean}. Input: '+JSON.stringify({profile:room.profile,beds:assessment.beds})},{inlineData:photo}]}],generationConfig:{temperature:0,responseMimeType:'application/json'}},{privateContext:true,timeoutMs:12000})
+    let v;try{v=JSON.parse((json.candidates?.[0]?.content?.parts||[]).map(p=>p.text||'').join(''))}catch{}
+    if(v?.adequate!==true||v?.noObviousRisk!==true)throw new HttpError(422,'לא ניתן להמחיש את ההעמדה בבטחה מהתמונה הזו. נסו צילום ברור יותר או שמרו את ההעמדה הקיימת.')
+  }
   let why = ''
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const timeoutMs = attempt ? left() - CHECK_MS : 72 * 1000
+  for (let attempt = 0; attempt < Math.min(2,Math.max(1,Number(process.env.YOUR_ROOM_MAX_ATTEMPTS)||1)); attempt++) {
+    const timeoutMs = Math.min(72*1000,left()-CHECK_MS)
     if (timeoutMs < 30 * 1000) break
     const output = await paint(attempt ? [...parts, { text: `The previous attempt was rejected (${why}). Keep the original room, its openings and its furniture rules exactly.` }] : parts, ratio, timeoutMs)
-    why = await reject({ output, photo, hero, previous, room, ages, changed: edit ? changed : null, ratio, timeoutMs: Math.max(5000, Math.min(CHECK_MS, left())) })
-    if (!why) return { ...output, edit }
+    why = await reject({ output, photo, hero, previous, room, ages, changed: edit ? changed : null, ratio, manifest, refs:[...chosen,...fixed,...oldRefs.map(x=>({...x,item:{...x.item,name:'Previous option: '+x.item.name}}))], timeoutMs: Math.max(5000, Math.min(CHECK_MS, left())) })
+    if (!why) return { ...output, edit, qa: true }
     console.warn('your-room: rejected', why)
   }
   throw new HttpError(502, REJECTED, { rejected: true })

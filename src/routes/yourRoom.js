@@ -10,7 +10,9 @@ import { ageToday, kidsOf } from '../lib/family.js'
 import { fetchPackageImage, normalizeImage, parseImageDataUrl, resolvePackageImageUrl } from '../lib/roomVisualizer.js'
 import { renderRoom } from '../lib/yourRoomRender.js'
 import { PROMPT_VERSION } from '../lib/yourRoomPrompt.js'
-import { buildManifest, changedGroups, cleanChoices, cleanProfile, JOB_MS, manifestHash, missing, mixGroups, pickedNames, readRoom, roomHash, SAMPLES } from '../lib/yourRoom.js'
+import { buildManifest, changedGroups, cleanChoices, cleanProfile, JOB_MS, manifestHash, missing, preflight, mixGroups, pickedNames, readRoom, roomHash, SAMPLES } from '../lib/yourRoom.js'
+import { getSetting, mutateSetting } from '../lib/settings.js'
+import { addGap, normalizeGap } from '../lib/ella/improvement.js'
 import { packageSnapshots } from './checkout.js'
 
 /**
@@ -34,10 +36,10 @@ async function openRoom(req) {
   const profile = unwrap(await db.from('petite_profiles').select('purchased_packages, children').eq('id', user.id).maybeSingle())
   const records = Array.isArray(profile?.children) ? profile.children : []
   let order = null
-  if (UUID.test(roomKey)) order = unwrap(await db.from('order_items').select('id, package_id, package_name, children, wall_design_option, package_snapshot, created_at').eq('id', roomKey).eq('user_id', user.id).maybeSingle())
+  if (UUID.test(roomKey)) order = unwrap(await db.from('order_items').select('id, package_id, package_name, age_group, children, wall_design_option, package_snapshot, created_at').eq('id', roomKey).eq('user_id', user.id).is('archived_at',null).maybeSingle())
   const record = order ? records.find((c) => c.orderItemId === order.id) : records.find((c) => c.packageId === packageId && (c.roomId || `${c.name}|${c.packageId}|${c.purchaseDate}`) === roomKey)
-  const owned = order ? order.package_id === packageId : Boolean(record) && (profile?.purchased_packages || []).includes(packageId)
-  if (!owned && !user.isAdmin) throw new HttpError(403, 'החדר לא נמצא בחשבון שלכם')
+  const owned = (profile?.purchased_packages || []).includes(packageId) && (order ? order.package_id === packageId : !UUID.test(roomKey) && Boolean(record) && !record.archivedAt)
+  if (!owned) throw new HttpError(403, 'החדר לא נמצא בחשבון שלכם')
 
   const snapshot = order?.package_snapshot || null
   const wallDesignOption = record?.wallDesignOption || order?.wall_design_option || 'paint'
@@ -45,9 +47,10 @@ async function openRoom(req) {
   if (!snapshot?.frozenAt) [live] = await packageSnapshots([{ packageId, wallDesignOption, packageSnapshot: { id: packageId, shoppingCategories: [] } }])
   const details = (snapshot?.frozenAt ? snapshot.frozenRoomDetails : live?.frozenRoomDetails) || {}
   const categories = snapshot?.shoppingCategories || live?.shoppingCategories || []
-  const people = record ? kidsOf(record).map((k) => ageToday(k, record.purchaseDate)) : (order?.children || []).map((c) => ageToday(c || {}, order.created_at))
-  const ages = people.length ? people.map((a) => (Number.isFinite(a) ? a : 5)) : [5]
-  return { db, user, roomKey, packageId, details, categories, ages, name: snapshot?.name || live?.name || '', groups: mixGroups(categories, details), where: { user_id: user.id, room_key: roomKey, kind: 'mix' } }
+  const knownAge=(k,at)=>k?.birthDate || (k?.age!==null&&k?.age!==undefined&&k?.age!=='') ? ageToday(k,at):null
+  const people = record ? kidsOf(record).map((k) => knownAge(k, record.purchaseDate)) : (order?.children || []).map((c) => knownAge(c, order.created_at))
+  const ages = people.map(a=>Number.isFinite(a)?a:null)
+  return { db, user, roomKey, packageId, details, categories, ages, ageGroup:order?.age_group||record?.ageGroup||'', heroImage:snapshot?.heroImage||live?.heroImage||'', name: snapshot?.name || live?.name || '', groups: mixGroups(categories, details), where: { user_id: user.id, room_key: roomKey, kind: 'mix' } }
 }
 
 const readRow = async (ctx) => unwrap(await ctx.db.from('room_workspace').select('payload, updated_at').match(ctx.where).maybeSingle())
@@ -87,7 +90,7 @@ const signed = async (ctx, path) => {
   if (error) { console.error('your-room: sign failed', error.message); return '' }
   return data.signedUrl
 }
-const manifestOf = (ctx, choices) => buildManifest({ packageId: ctx.packageId, name: ctx.name, categories: ctx.categories, details: ctx.details, groups: ctx.groups, choices })
+const manifestOf = (ctx, choices) => ({...buildManifest({ packageId: ctx.packageId, name: ctx.name, categories: ctx.categories, details: ctx.details, groups: ctx.groups, choices }),ageGroup:ctx.ageGroup})
 const hashes = (ctx, room) => ({ room: roomHash(room, ctx.ages), manifest: manifestHash(manifestOf(ctx, room.choices)) })
 const running = (job) => job?.status === 'running' && Date.now() - Date.parse(job.at) < JOB_MS
 
@@ -96,14 +99,16 @@ async function view(ctx, room) {
   const now = hashes(ctx, room)
   const [photoUrl, resultUrl, approvedUrl] = await Promise.all([signed(ctx, room.photo?.path), signed(ctx, room.result?.path), signed(ctx, room.approved?.path)])
   // current: made from exactly these choices and this room. sameRoom: only the choices changed since.
-  const picture = (x, url) => (x ? { id: x.id, url, choices: x.choices || {}, sample: x.sample || '', at: x.at, current: x.room === now.room && x.manifest === now.manifest, sameRoom: x.room === now.room } : null)
+  const picture = (x, url) => (x ? { id: x.id, url, choices: x.choices || {}, sample: x.sample || '', at: x.at, current: x.room === now.room && x.manifest === now.manifest && x.prompt===PROMPT_VERSION && x.qa===true, sameRoom: x.room === now.room, assessment:x.assessment || 'APPROX_VISUAL_ONLY' } : null)
   return {
     revision: room.revision,
     choices: room.choices,
     picked: room.picked || [],
     profile: room.profile,
     photo: room.photo ? { source: room.photo.source, sample: room.photo.sample || '', url: photoUrl, width: room.photo.width || 0, height: room.photo.height || 0 } : null,
-    missing: missing(room),
+    missing: preflight(room,ctx.ages).status==='NEEDS_INPUT'||preflight(room,ctx.ages).status==='UNSUPPORTED'?preflight(room,ctx.ages).message:missing(room),
+    assessment:preflight(room,ctx.ages),
+    renderAvailable:process.env.YOUR_ROOM_RELEASE_REVISION===PROMPT_VERSION,
     job: running(room.job) ? { status: 'running' } : room.job ? { status: 'failed', message: room.job.message || 'ההדמיה לא הושלמה. התמונה והבחירות נשמרו, אפשר לנסות שוב.' } : null,
     result: picture(room.result, resultUrl),
     approved: picture(room.approved, approvedUrl),
@@ -147,7 +152,7 @@ router.post('/photo', requireUser, route(async (req, res) => {
   try {
     const room = await save(ctx, (x) => { old = x.photo; return { ...x, revision: x.revision + 1, photo, job: running(x.job) ? x.job : null } }, revision)
     // The photo that was replaced or removed is really deleted. A failure here never hides the new state.
-    if (old?.path) await ctx.db.storage.from(BUCKET).remove([old.path]).catch((err) => console.error('your-room: old photo', err?.message))
+    if (old?.path) await ctx.db.storage.from(BUCKET).remove([old.path]).catch((err) => console.error('your-room: replaced photo cleanup failed'))
     send(res, await view(ctx, room))
   } catch (err) {
     if (photo?.path) await ctx.db.storage.from(BUCKET).remove([photo.path]).catch(() => {})
@@ -171,21 +176,22 @@ const dailyLimit = () => {
  */
 router.post('/render', requireUser, route(async (req, res) => {
   const ctx = await openRoom(req)
+  if(process.env.YOUR_ROOM_RELEASE_REVISION!==PROMPT_VERSION)throw new HttpError(503,'ההדמיות ממתינות לבדיקות קבלה לפני פתיחת הגרסה החדשה')
   if (!process.env.GEMINI_API_KEY) throw new HttpError(503, 'שירות ההדמיה עדיין לא הוגדר')
   const jobId = randomUUID()
   let now
   let changed
   let previousPath = ''
   const claimed = await save(ctx, (x) => {
-    const lacking = missing(x)
-    if (lacking) throw new HttpError(400, lacking)
+    const assessment=preflight(x,ctx.ages)
+    if(['NEEDS_INPUT','UNSUPPORTED'].includes(assessment.status))throw new HttpError(400,assessment.message)
     now = hashes(ctx, x)
-    if (x.result?.room === now.room && x.result?.manifest === now.manifest) return null
+    if (x.result?.room === now.room && x.result?.manifest === now.manifest && x.result.prompt===PROMPT_VERSION && x.result.qa===true) return null
     if (running(x.job)) {
       if (x.job.room === now.room && x.job.manifest === now.manifest) return null
       throw new HttpError(409, 'ההדמיה הקודמת עדיין בהכנה. אפשר לעדכן אותה מיד כשתסתיים.')
     }
-    changed = changedGroups(x, now.room, ctx.groups)
+    changed = x.result?.prompt===PROMPT_VERSION && x.result?.qa===true && x.result.manifest===manifestHash(manifestOf(ctx,x.result.choices)) ? changedGroups(x, now.room, ctx.groups) : null
     previousPath = changed?.length ? x.result.path : ''
     return { ...x, job: { id: jobId, status: 'running', at: new Date().toISOString(), ...now } }
   }, revisionOf(req))
@@ -195,7 +201,7 @@ router.post('/render', requireUser, route(async (req, res) => {
   try {
     if (!ctx.user.isAdmin) {
       const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
-      const { count, error } = await ctx.db.from('room_visualizations').select('id', { count: 'exact', head: true }).eq('user_id', ctx.user.id).neq('status', 'failed').gte('created_at', since)
+      const { count, error } = await ctx.db.from('room_visualizations').select('id', { count: 'exact', head: true }).eq('user_id', ctx.user.id).gte('created_at', since)
       if (error) throw error
       if ((count ?? 0) >= dailyLimit()) throw new HttpError(429, 'הגעתם למספר ההדמיות היומי. התמונה והבחירות נשמרו, אפשר להמשיך מחר.')
     }
@@ -205,26 +211,32 @@ router.post('/render', requireUser, route(async (req, res) => {
     const siteOrigin = origin && isAllowedOrigin(origin) ? origin : (process.env.FRONTEND_URL || 'https://petite-dreams.com').replace(/\/$/, '')
     const [photo, hero, previous] = await Promise.all([
       normalizeImage(source, 'תמונת החדר', 1600),
-      req.body?.packageImageUrl && !previousPath
-        ? Promise.resolve().then(() => fetchPackageImage(resolvePackageImageUrl(req.body.packageImageUrl, { siteOrigin, isAllowedOrigin }))).then((x) => normalizeImage(Buffer.from(x.data, 'base64'), 'תמונת החבילה', 1280)).catch((err) => { console.warn('your-room: no package reference', err?.message); return null })
+      ctx.heroImage && !previousPath
+        ? Promise.resolve().then(() => fetchPackageImage(resolvePackageImageUrl(ctx.heroImage, { siteOrigin, isAllowedOrigin }))).then((x) => normalizeImage(Buffer.from(x.data, 'base64'), 'תמונת החבילה', 1280)).catch((err) => { console.warn('your-room: no package reference', err?.message); return null })
         : null,
       previousPath ? download(ctx, previousPath).then((x) => normalizeImage(x, 'ההדמיה הקודמת', 1600)) : null,
     ])
-    const output = await renderRoom({ manifest: manifestOf(ctx, claimed.choices), room: claimed, ages: ctx.ages, photo, hero, previous, changed: previousPath ? changed : null })
+    const output = await renderRoom({ manifest: manifestOf(ctx, claimed.choices), room: claimed, ages: ctx.ages, photo, hero, previous, changed: previousPath ? changed : null,assessment:preflight(claimed,ctx.ages), previousManifest:previousPath?manifestOf(ctx,claimed.result.choices):null })
+    const fresh=await openRoom(req)
+    const latest=roomOf(fresh,await readRow(fresh))
+    if(latest.revision!==claimed.revision||latest.job?.id!==jobId||hashes(fresh,latest).manifest!==now.manifest||hashes(fresh,latest).room!==now.room)throw new HttpError(409,'הבחירות השתנו במהלך ההדמיה. ההדמיה הקודמת נשמרה.')
     const extension = output.mimeType === 'image/jpeg' ? 'jpg' : output.mimeType === 'image/webp' ? 'webp' : 'png'
     const path = `${ctx.user.id}/mix/${recordId}.${extension}`
     const { error } = await ctx.db.storage.from(BUCKET).upload(path, output.buffer, { contentType: output.mimeType, upsert: true })
     if (error) throw error
     unwrap(await ctx.db.from('room_visualizations').update({ status: 'tryon', image_path: path, model: output.model }).eq('id', recordId))
-    const result = { id: recordId, path, at: new Date().toISOString(), choices: claimed.choices, sample: claimed.photo.sample || '', ...now, prompt: PROMPT_VERSION, model: output.model, edit: output.edit }
-    // Choices changed meanwhile keep their place: the picture is stored with its own hashes and shows as not current.
-    send(res, await view(ctx, await save(ctx, (x) => (x.job && x.job.id !== jobId ? null : { ...x, job: null, result }))))
+    const result = { id: recordId, path, at: new Date().toISOString(), choices: claimed.choices, sample: claimed.photo.sample || '', ...now, prompt: PROMPT_VERSION, model: output.model, edit: output.edit, qa:output.qa===true, assessment:preflight(claimed,ctx.ages).status }
+    if(!result.qa)throw new HttpError(502,'ההדמיה לא עברה בקרת איכות')
+    send(res, await view(ctx, await save(ctx, (x) => {if(x.job?.id!==jobId||x.revision!==claimed.revision||hashes(ctx,x).room!==now.room||hashes(ctx,x).manifest!==now.manifest)throw new HttpError(409,'הבחירות השתנו במהלך ההדמיה. ההדמיה הקודמת נשמרה.');return {...x,job:null,result}},claimed.revision)))
   } catch (err) {
     const message = err instanceof HttpError ? err.message : 'לא הצלחנו ליצור את ההדמיה. התמונה והבחירות שלכם נשמרו, אפשר לנסות שוב.'
     await save(ctx, (x) => (x.job?.id === jobId ? { ...x, job: { status: 'failed', at: x.job.at, message } } : null)).catch((e) => console.error('your-room: job state', e?.message))
-    if (recordId) await ctx.db.from('room_visualizations').update({ status: 'failed', error: String(err?.message || err).slice(0, 500) }).eq('id', recordId)
+    if(recordId && (err?.details?.rejected===true || !(err instanceof HttpError))) {
+      try {if((await getSetting('ella'))?.improvement===true)await mutateSetting('ella_improvement',s=>addGap(s,normalizeGap({topic_key:'render_quality',reason_code:'RENDER_QA_FAILURE'},[],{operational:true})))} catch {/* no raw logs */}
+    }
+    if (recordId) await ctx.db.from('room_visualizations').update({ status: 'failed', error: err instanceof HttpError ? 'RENDER_REJECTED_OR_BLOCKED' : 'RENDER_FAILED' }).eq('id', recordId)
     if (err instanceof HttpError) throw err
-    console.error('your-room: render failed', err)
+    console.error('your-room: render failed')
     throw new HttpError(502, message)
   }
 }))
@@ -237,10 +249,10 @@ router.post('/approve', requireUser, route(async (req, res) => {
     if (x.approved?.id === id) return null
     if (x.result?.id !== id) throw new HttpError(409, 'ההדמיה הזאת כבר התחלפה. רעננו את העמוד כדי לראות את העדכנית.')
     const now = hashes(ctx, x)
-    if (x.result.room !== now.room || x.result.manifest !== now.manifest) throw new HttpError(409, 'הבחירות השתנו מאז ההדמיה. עדכנו אותה לפני השמירה.')
+    if (x.result.room !== now.room || x.result.manifest !== now.manifest || x.result.prompt!==PROMPT_VERSION || x.result.qa!==true) throw new HttpError(409, 'הבחירות השתנו מאז ההדמיה. עדכנו אותה לפני השמירה.')
     const { chosen, wall } = manifestOf(ctx, x.choices)
     const approved = { ...x.result, approvedAt: new Date().toISOString(), snapshot: { chosen, wall } }
-    const earlier = [...(x.earlier || []), ...(x.approved ? [x.approved] : [])].slice(-20)
+    const earlier = [...(x.earlier || []), ...(x.approved ? [x.approved] : [])]
     return { ...x, approved, earlier }
   })
   send(res, await view(ctx, room))

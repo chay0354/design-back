@@ -18,6 +18,7 @@ async function resolveUser(req) {
   return {
     id: data.user.id,
     email: (data.user.email || profile?.email || '').toLowerCase(),
+    authEmail: (data.user.email || '').toLowerCase(),
     name: profile?.name || '',
     isAdmin: profile?.is_admin === true,
   }

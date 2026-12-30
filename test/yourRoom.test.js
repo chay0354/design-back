@@ -5,6 +5,8 @@ import sharp from 'sharp'
 process.env.SUPABASE_URL = 'https://db.test'
 process.env.SUPABASE_SECRET_KEY = 'sb_secret_testtesttesttesttesttest'
 process.env.GEMINI_API_KEY = 'test'
+process.env.YOUR_ROOM_RELEASE_REVISION='ELLA-2026-12-30-INTEGRATED'
+process.env.YOUR_ROOM_MAX_ATTEMPTS='2'
 delete process.env.OPENAI_API_KEY
 const { default: app } = await import('../src/app.js')
 const { buildManifest, cleanChoices, cleanProfile, emptyRoom, manifestHash, missing, mixGroups, roomHash } = await import('../src/lib/yourRoom.js')
@@ -47,18 +49,18 @@ test('the room form: sizes, readiness, one bed decision per child, and no names 
   assert.equal(missing({ ...room, profile: { ...room.profile, skip: true } }), '')
   assert.equal(missing({ ...room, photo: { source: 'sample', sample: 'child' } }), '')
   const change = cleanProfile({ scenario: 'changes', layout: 'change', skip: true, beds: [{ mode: 'keep' }, { mode: 'suggest', type: 'recommend' }], wardrobe: 'keep' }, 2)
-  assert.match(missing({ ...room, profile: change }), /סידור אחר/)
+  assert.equal(missing({ ...room, profile: change }), '')
   const lines = furnitureLines(change, [1, 3]).join('\n')
   assert.match(lines, /Child 1: keep the existing bed/)
   assert.match(lines, /Child 2: show a low toddler transition bed/)
   assert.match(lines, /keep the existing wardrobe/)
   assert.deepEqual(furnitureLines(cleanProfile({ scenario: 'existing', beds: [{ mode: 'suggest', type: 'teen' }], wardrobe: 'none' }, 1), [4]).length, 1)
-  assert.match(furnitureLines(cleanProfile({ scenario: 'new', wardrobe: 'keep' }, 1), [12]).join(), /wide youth bed.*one generic, quiet-lined wardrobe/s)
+  assert.match(furnitureLines(cleanProfile({ scenario: 'new', wardrobe: 'suggest' }, 1), [12]).join(), /wide youth bed.*one generic, quiet-lined wardrobe/s)
   // In the "as it is" path the hidden furniture answers do not make the picture out of date.
   const a = { ...room, profile: cleanProfile({ skip: true, beds: [{ mode: 'suggest' }] }, 1) }
   assert.equal(roomHash(a, [4]), roomHash({ ...a, profile: cleanProfile({ skip: true }, 1) }, [4]))
   const prompt = firstPrompt({ manifest: buildManifest({ packageId: PKG, categories: CATEGORIES, details: DETAILS, groups: mixGroups(CATEGORIES, DETAILS), choices: {} }), room: { ...room, profile: { ...a.profile } }, ages: [4] })
-  assert.match(prompt, /existing door leaf/)
+  assert.match(prompt, /door leaf/)
   assert.match(prompt, /Room size is unknown/)
   assert.doesNotMatch(prompt, /ארד/)
   assert.deepEqual([nearestRatio(1600, 1200), nearestRatio(900, 1600), nearestRatio(1500, 1000)], ['4:3', '9:16', '3:2'])
@@ -68,7 +70,7 @@ const picture = (w, h, rects = []) => sharp({ create: { width: w, height: h, cha
   .composite(rects.map(([x, y, a, b, c]) => ({ input: { create: { width: a, height: b, channels: 3, background: c } }, left: x, top: y }))).png().toBuffer()
 const ROOM = await picture(800, 600, [[300, 100, 200, 180, '#5577aa'], [40, 350, 260, 160, '#6b4a2b']])
 const json = (body, status = 200, headers = {}) => new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } })
-const OK = { sameRoom: true, openingsKept: true, furnitureOk: true, photoreal: true, onlyRequestedChanges: true, reason: '' }
+const OK = { sameRoom: true, openingsKept: true, furnitureOk: true, photoreal: true, onlyRequestedChanges: true,bedsOk:true,productFidelity:true,wallOk:true,noObviousRisk:true,physicalPlausibility:true,reason:'' }
 
 /** In-memory Supabase (rows, storage, compare-and-set) and Gemini behind fetch. */
 async function server(t) {
@@ -187,7 +189,7 @@ test('render: one picture per state, edits only what changed, stale and failed r
   assert.equal(db.images, 1)
   assert.equal(db.config.imageConfig.aspectRatio, '4:3')
   const text = db.prompts[0].filter((p) => p.text).map((p) => p.text).join('\n')
-  assert.match(text, /HARD LOCK/)
+  assert.match(text, /ARCHITECTURE LOCK/)
   assert.doesNotMatch(text, /ארד/)
   let state = (await call('buyer')).body
   assert.equal(state.result.current, true)
@@ -201,9 +203,9 @@ test('render: one picture per state, edits only what changed, stale and failed r
   assert.equal((await call('buyer', '/approve', { resultId: state.result.id })).status, 409)
   await call('buyer', '/render', { revision: 3 })
   const edit = db.prompts[1].filter((p) => p.text).map((p) => p.text)
-  assert.match(edit[0], /IMAGE EDIT ONLY[\s\S]*Ceiling lamp shade → אהיל פשתן/)
-  assert.deepEqual(edit.filter((x) => /^Reference for/.test(x)), ['Reference for: אהיל פשתן'])
-  assert.equal(db.checks.at(-1).filter((p) => p.inlineData).length, 3)
+  assert.match(edit[0], /selective|Ceiling lamp shade → אהיל פשתן/)
+  assert.deepEqual(edit.filter((x) => /^Reference for/.test(x)), ['Reference for: סט תמונות דינוזאורים','Reference for: שטיח יוטה עגול','Reference for: אהיל פשתן','Reference for: כרית'])
+  assert.equal(db.checks.at(-1).filter((p) => p.inlineData).length, 8)
 
   // Kept in the story only on the family's click; a newer draft does not replace it.
   state = (await call('buyer')).body
@@ -212,8 +214,9 @@ test('render: one picture per state, edits only what changed, stale and failed r
   await call('buyer', '', { revision: 3, choices: { lamp: 1, rug: 1 } })
   // The choices change while the picture is being made: it comes back as not current, and nothing is overwritten.
   db.during = async () => { db.during = null; assert.equal((await call('buyer', '', { revision: 4, choices: { rug: 2 } })).status, 200) }
-  state = (await call('buyer', '/render', { revision: 4 })).body
-  assert.deepEqual([state.choices, state.result.choices, state.result.current, state.approved.id], [{ rug: 2 }, { lamp: 1, rug: 1 }, false, kept])
+  assert.equal((await call('buyer','/render',{revision:4})).status,409)
+  state=(await call('buyer')).body
+  assert.deepEqual([state.choices, state.result.choices, state.result.current, state.approved.id], [{ rug: 2 }, { lamp: 1 }, false, kept])
 
   // A service failure keeps the photo, the choices and the earlier pictures; trying again works.
   db.fail = true

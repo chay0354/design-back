@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { approveMany, checklistDone, cleanEllaReply, decide, ellaAnswer, ellaPrompt, isOpen, knowledge, missingCore, roomContext, roomLinks } from '../src/lib/ella/ella.js'
+import { approveMany, checklistDone, cleanEllaReply, decide, ellaAnswer, ellaPrompt, isOpen, knowledge, missingCore, recordQA, publishRecord, roomContext, roomLinks } from '../src/lib/ella/ella.js'
 import { RECORDS } from '../src/lib/ella/records.js'
 import { rateLimiter } from '../src/lib/rateLimit.js'
 import { systemPrompt } from '../src/routes/help.js'
@@ -9,8 +9,13 @@ const item = {
   package_name: 'יער קסום', age_group: '3-5', children: [{ name: 'נועה', age: 4 }],
   package_snapshot: { name: 'יער קסום', shoppingCategories: [{ category: 'בסיס', items: [{ name: 'שטיח יוטה', link: 'https://shop.example/rug_(1)' }, { name: 'מנורה', price: '120 ₪', link: '' }] }] },
 }
+process.env.ELLA_RELEASE_REVISION='ELLA-2026-12-30-INTEGRATED'
 const approveCore = () => RECORDS.filter((x) => x.core).reduce((s, x) => decide(s, x.id, { status: 'approved' }, 'הגר', '2026-12-27'), { enabled: true })
 
+const publishCore=()=>RECORDS.filter(x=>x.core).reduce((s,x)=>{
+  const revision=knowledge(s).find(r=>r.id===x.id).revision
+  return publishRecord(recordQA(s,x.id,revision,{pass:true,sourceUsed:true}),x.id,{revision,sourceVerified:true,aclVerified:true},'הגר')
+},approveCore())
 const words = (o) => ellaPrompt({ item, ...o }).split('## ידע מקצועי')[1]
 
 test('ella: the 56 records arrive complete, in 15 domains, and every one starts as a draft', () => {
@@ -24,8 +29,9 @@ test('ella: the 56 records arrive complete, in 15 domains, and every one starts 
 test('ella: drafts never reach customers, only the staff preview', () => {
   assert.doesNotMatch(words({}), /\[SAFE-01\]|\[WALL-02\]/)
   assert.match(words({ preview: true }), /\[STORE-01\]/)
-  const open = words({ state: approveCore() })
-  assert.match(open, /205\+205=410/)
+  assert.doesNotMatch(words({state:approveCore()}),/\[SAFE-01\]/)
+  const open = words({ state: publishCore() })
+  assert.match(open, /\[SAFE-01\]/)
   assert.doesNotMatch(open, /\[STORE-01\]/)
 })
 
@@ -34,12 +40,13 @@ test('ella: closed by default, opens only with an approved core, and an edit clo
   assert.equal(isOpen({ enabled: true }), false)
   const state = approveCore()
   assert.deepEqual(missingCore(state), [])
-  assert.equal(isOpen(state), true)
+  assert.equal(isOpen(state), false)
+  assert.equal(isOpen(publishCore()), true)
   assert.equal(isOpen({ ...state, enabled: false }), false)
-  const edited = decide(state, 'SAFE-01', { status: 'approved', never: 'נוסח חדש' }, 'הגר')
+  const edited = decide(publishCore(), 'SAFE-01', { status: 'approved', never: 'נוסח חדש' }, 'הגר')
   assert.equal(isOpen(edited), false)
   const record = knowledge(edited).find((x) => x.id === 'SAFE-01')
-  assert.deepEqual([record.status, record.never, record.revision], ['draft', 'נוסח חדש', '1.3.1.1'])
+  assert.deepEqual([record.status, record.never, record.revision], ['draft', 'נוסח חדש', RECORDS.find(r=>r.id==='SAFE-01').version+'.1'])
 })
 
 test('ella: an approval of an older source version does not carry over', () => {
@@ -84,7 +91,7 @@ test('ella: the checklist is read as the family marked it, for this package only
 
 test('ella: fixed limits are always in the prompt, whatever is approved', () => {
   const prompt = ellaPrompt({ item })
-  for (const rule of [/מתחת לגיל שש/, /לא להמציא פריט, קישור, קוד צבע/, /לא לבקש פרטי כרטיס/, /לא שולחת PDF/, /קבוצת הגיל שנרכשה/, /אחת עד שלוש חלופות/, /ולא מופנות לבוט אחר/, /בלי לנסות לשכנע קודם/, /קללה חד-פעמית/, /כניסה פתוחה ומרווחת/, /LED באור חם/, /קודם שירותי החירום/]) assert.match(prompt, rule)
+  for (const rule of [/מתחת לגיל שש/, /לא להמציא פריט, קישור, קוד צבע/, /לא לבקש פרטי כרטיס/, /לא שולחת PDF/, /קבוצת הגיל שנרכשה/, /אחת עד שלוש חלופות/, /ולא מופנות לבוט אחר/, /בלי לנסות לשכנע קודם/, /קללה ישירה/, /כניסה פתוחה ומרווחת/, /LED בגוון אור חם/, /קודם שירותי החירום/]) assert.match(prompt, rule)
   assert.match(prompt, /\[T026\]/)
 })
 

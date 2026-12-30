@@ -63,7 +63,7 @@ const isMissingModel = (status, error) =>
   status === 404 || error?.code === 'model_not_found' || /model .*(does not exist|not found)|do not have access to the model/i.test(String(error?.message || ''))
 
 /** Same contract as generateWithFallback: returns { json (Gemini-shaped), model }. */
-export async function openaiGenerate(kind, body, { timeoutMs = 90000, timeoutMessage = 'ה-AI לא ענה בזמן, נסו שוב', errorMessage = 'שירות ה-AI החזיר שגיאה' } = {}) {
+export async function openaiGenerate(kind, body, { timeoutMs = 90000, timeoutMessage = 'ה-AI לא ענה בזמן, נסו שוב', errorMessage = 'שירות ה-AI החזיר שגיאה', privateContext=false } = {}) {
   if (!openaiConfigured()) throw new HttpError(503, 'מפתח OpenAI לא מוגדר בשרת')
   const textKind = ['reasoning', 'advice'].includes(kind) ? kind : 'text'
   let lastError = ''
@@ -84,10 +84,10 @@ export async function openaiGenerate(kind, body, { timeoutMs = 90000, timeoutMes
       return { json: { candidates: [{ content: { role: 'model', parts: [{ text }] } }] }, model }
     }
     const error = json?.error
-    console.error(`OpenAI ${textKind} request failed`, model, res.status, error?.message)
+    console.error(`OpenAI ${textKind} request failed`, model, res.status, privateContext?'private request failed':error?.message)
     if (isMissingModel(res.status, error)) {
       if (working[textKind] === model) working[textKind] = null
-      lastError = error?.message || ''
+      lastError = privateContext?'':error?.message || ''
       continue
     }
     if (res.status === 401) throw new HttpError(503, 'מפתח ה-OpenAI לא תקין')

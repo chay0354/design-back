@@ -4,7 +4,9 @@ import assert from 'node:assert/strict'
 process.env.SUPABASE_URL = 'https://db.test'
 process.env.SUPABASE_SECRET_KEY = 'sb_secret_testtesttesttesttesttest'
 process.env.GEMINI_API_KEY = 'test'
+process.env.ELLA_RELEASE_REVISION='ELLA-2026-12-30-INTEGRATED'
 const { default: app } = await import('../src/app.js')
+const { knowledge,recordQA,publishRecord } = await import('../src/lib/ella/ella.js')
 const { RECORDS } = await import('../src/lib/ella/records.js')
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -28,14 +30,15 @@ async function server(t) {
     }
     if (url.pathname.includes('/auth/v1/user')) {
       const token = new Headers(init.headers).get('authorization').replace('Bearer ', '')
-      return profiles[token] ? json({ id: token, email: token + '@x.y', aud: 'authenticated' }) : json({ message: 'bad' }, 401)
+      return profiles[token] ? json({ id: token, email: token==='admin'?'studio@petite-dreams.com':token + '@x.y', aud: 'authenticated' }) : json({ message: 'bad' }, 401)
     }
     const q = url.searchParams
     if (url.pathname.endsWith('/petite_profiles')) { const id = q.get('id').slice(3); return json([{ id, ...profiles[id] }]) }
     if (url.pathname.endsWith('/order_items')) return json(db.items.filter((x) => x.user_id === q.get('user_id').slice(3)))
     if (url.pathname.endsWith('/app_settings')) {
-      if (init.method === 'POST') { db.ella = JSON.parse(init.body).value; return json([], 201) }
-      return json(db.ella ? [{ value: db.ella }] : [])
+      if(q.get('key')!=='eq.ella' && init.method!=='POST')return json([])
+      if (init.method === 'POST'||init.method==='PATCH') { db.ella = JSON.parse(init.body).value; db.updated=JSON.parse(init.body).updated_at; return json([{key:'ella'}], init.method==='POST'?201:200) }
+      return json(db.ella ? [{ value: db.ella,updated_at:db.updated }] : [])
     }
     if (url.pathname.endsWith('/room_workspace')) {
       if (init.method === 'POST') { db.notes = JSON.parse(init.body).payload; return json([], 201) }
@@ -66,7 +69,10 @@ test('ella api: closed to everyone but the staff preview until the core is appro
   assert.match(db.prompts.at(-1), /\[SAFE-01\]/)
   assert.equal((await call('admin', '/enabled', { enabled: true })).status, 409)
 
-  for (const x of RECORDS.filter((r) => r.core)) assert.equal((await call('admin', '/knowledge/' + x.id, { status: 'approved' })).status, 200)
+  for (const x of RECORDS.filter((r) => r.core)) assert.equal((await call('admin', '/knowledge/' + x.id, { status: 'approved',revision:x.version+'.0' })).status, 200)
+  assert.equal((await call('admin', '/enabled', { enabled: true })).status,409)
+  // Test-only simulated approved QA evidence, no provider calls.
+  for(const x of RECORDS.filter(r=>r.core)){const revision=knowledge(db.ella).find(r=>r.id===x.id).revision;db.ella=publishRecord(recordQA(db.ella,x.id,revision,{pass:true,sourceUsed:true}),x.id,{revision,sourceVerified:true,aclVerified:true},'studio@petite-dreams.com')}
   assert.equal((await call('admin', '/enabled', { enabled: true })).body.open, true)
 
   // Only the buyer's own active package; never another account's room or one that is no longer owned.
@@ -107,7 +113,7 @@ test('ella api: closed to everyone but the staff preview until the core is appro
 
   // The studio's scenarios: staff only; an unreadable check never counts as a pass.
   assert.equal((await call('buyer', '/scenarios')).status, 403)
-  assert.equal((await call('admin', '/scenarios')).body.scenarios.length, 338)
+  assert.equal((await call('admin', '/scenarios')).body.scenarios.length, 471)
   assert.equal((await call('admin', '/scenarios/NOPE', {})).status, 404)
   assert.equal((await call('admin', '/scenarios/KB-001', {})).body.pass, false)
 

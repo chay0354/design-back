@@ -67,3 +67,25 @@ export async function getVoucherPrice(packagesCount) {
   if (Number.isFinite(value) && value > 0) return value
   return defaultVoucherPrice(packagesCount, await getRoomPrice())
 }
+
+// CAS protects independent edits, approval and publication from stale admin screens.
+export async function mutateSetting(key, change) {
+  const db = getAdmin()
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const { data: row, error } = await db.from('app_settings').select('value, updated_at').eq('key', key).maybeSingle()
+    if (error) throw error
+    const next = change({ ...(DEFAULT_SETTINGS[key] || {}), ...(row?.value || {}) })
+    const value = { value: next, updated_at: new Date(Math.max(Date.now(), (Date.parse(row?.updated_at) || 0) + 1)).toISOString() }
+    if (!row) {
+      const { error: insertError } = await db.from('app_settings').insert({ key, ...value })
+      if (!insertError) return next
+      if (insertError.code !== '23505') throw insertError
+    } else {
+      const { data, error: updateError } = await db.from('app_settings').update(value).eq('key', key).eq('updated_at', row.updated_at).select('key')
+      if (updateError) throw updateError
+      if (data?.length) return next
+    }
+  }
+  const { HttpError } = await import('./http.js')
+  throw new HttpError(409, 'הנתונים השתנו. רעננו ונסו שוב.')
+}

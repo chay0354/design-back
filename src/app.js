@@ -191,14 +191,15 @@ app.use((err, req, res, next) => {
     res.status(err.status).json({ error: err.message, details: err.details })
     return
   }
-  console.error(err)
+  const privateRoute=/^\/api\/(?:ella(?:\/|$)|rooms\/design(?:\/|$))/.test(req.path)
+  if(privateRoute)console.error('Private room request failed');else console.error(err)
   const origin = req.headers.origin
   if (origin && isAllowedOrigin(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin)
     res.setHeader('Vary', 'Origin')
   }
   const message = err instanceof Error ? err.message : typeof err?.message === 'string' ? err.message : String(err)
-  res.status(500).json({ error: message || 'שגיאת שרת, נסו שוב' })
+  res.status(500).json({ error: privateRoute?'שגיאת שרת, נסו שוב':message || 'שגיאת שרת, נסו שוב' })
 })
 
 export default app

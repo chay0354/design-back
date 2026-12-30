@@ -1,3 +1,4 @@
+import { lightingMissing } from '../lib/lightingValidation.js'
 import { listProductReports, markProductReport } from '../lib/productReports.js'
 import { enqueueStudioJobs, studioQueue, cancelStudioJob, runStudioJob } from '../lib/studioQueue.js'
 import { recommendationReport } from '../lib/studioReport.js'
@@ -128,6 +129,13 @@ router.use(requireAdmin)
 router.get('/studio/scout-report',route(async(_req,res)=>{
   const [studio,builder,report]=await Promise.all([studioState(),readBuilder(getAdmin()),getSetting('studio_scout_report')])
   res.set('Cache-Control','no-store').json({report:recommendationReport(studio.items,builder.workspace?.reviews),lastBackgroundReport:report?.at||null})
+}))
+router.post('/studio/validate-lighting',route(async(req,res)=>{
+  const products=req.body?.products
+  if(!Array.isArray(products)||products.length>30||products.some(p=>p?.category!=='מנורה'))throw new HttpError(400,'נתוני תאורה לא תקינים')
+  const missing=products.flatMap(p=>lightingMissing(p))
+  if(missing.length)throw new HttpError(409,'נדרש אימות תאורה: '+[...new Set(missing)].join(', '))
+  res.json({ok:true})
 }))
 router.get('/studio/queue',route(async(_req,res)=>{res.set('Cache-Control','no-store').json({jobs:await studioQueue(getAdmin()),estimatedUsd:(await getAiSettings()).costPerImage})}))
 router.post('/studio/queue',route(async(req,res)=>{res.json({jobs:await enqueueStudioJobs(getAdmin(),req.body,(await getAiSettings()).costPerImage)})}))

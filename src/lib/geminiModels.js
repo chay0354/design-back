@@ -88,15 +88,15 @@ const isMissingModel = (status, message) =>
  * generateContent with model fallback. Returns { json, model }.
  * Throws HttpError with a clear Hebrew message on other failures.
  */
-export async function generateWithFallback(kind, body, { timeoutMs = 90000, timeoutMessage = 'ה-AI לא ענה בזמן, נסו שוב', errorMessage = 'שירות ה-AI החזיר שגיאה', onlyModel = '' } = {}) {
+export async function generateWithFallback(kind, body, { timeoutMs = 90000, timeoutMessage = 'ה-AI לא ענה בזמן, נסו שוב', errorMessage = 'שירות ה-AI החזיר שגיאה', onlyModel = '', privateContext = false } = {}) {
   // Text answers go to OpenAI when its key is set (Google search grounding stays on Gemini).
   if (kind !== 'image' && openaiConfigured() && !body.tools) {
     try {
-      return await openaiGenerate(kind, body, { timeoutMs, timeoutMessage, errorMessage })
+      return await openaiGenerate(kind, body, { timeoutMs, timeoutMessage, errorMessage, privateContext })
     } catch (err) {
       // With a Gemini key too, a failed OpenAI call falls back to Gemini (not after a timeout: no time left).
       if (!apiKey() || err?.status === 504) throw err
-      console.error('OpenAI failed, falling back to Gemini:', err.message)
+      console.error('OpenAI failed, falling back to Gemini:', privateContext ? 'private request failed' : err.message)
     }
   }
   if (!apiKey()) throw new HttpError(503, 'שירות ה-AI (Gemini) לא מוגדר בשרת')
@@ -123,10 +123,10 @@ export async function generateWithFallback(kind, body, { timeoutMs = 90000, time
       return { json, model }
     }
     const message = json?.error?.message
-    console.error(`Gemini ${kind} request failed`, model, res.status, message)
+    console.error(`Gemini ${kind} request failed`, model, res.status, privateContext ? 'private request failed' : message)
     if (isMissingModel(res.status, message)) {
       if (working[kind] === model) working[kind] = null
-      lastError = message
+      lastError = privateContext ? '' : message
       continue
     }
     if (res.status === 429) throw new HttpError(503, 'שירות ה-AI עמוס כרגע או שהמכסה נגמרה — נסו שוב בעוד כמה דקות')

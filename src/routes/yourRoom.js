@@ -27,7 +27,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f-]{27}$/i
 const CONFLICT = 'הבחירות עודכנו בינתיים במכשיר אחר. הצגנו את המצב העדכני, אפשר לבחור שוב.'
 
 /** The purchase this room belongs to, or a refusal. The products and shades are the ones that were bought. */
-async function openRoom(req) {
+export async function openRoom(req) {
   const source = req.method === 'GET' ? req.query : req.body || {}
   const roomKey = requireString(source.roomKey, 'roomKey', { max: 200 })
   const packageId = requireString(source.packageId, 'packageId', { max: 200 })
@@ -90,7 +90,7 @@ const signed = async (ctx, path) => {
   if (error) { console.error('your-room: sign failed', error.message); return '' }
   return data.signedUrl
 }
-const manifestOf = (ctx, choices) => ({...buildManifest({ packageId: ctx.packageId, name: ctx.name, categories: ctx.categories, details: ctx.details, groups: ctx.groups, choices }),ageGroup:ctx.ageGroup})
+export const manifestOf = (ctx, choices) => ({...buildManifest({ packageId: ctx.packageId, name: ctx.name, categories: ctx.categories, details: ctx.details, groups: ctx.groups, choices }),ageGroup:ctx.ageGroup})
 const hashes = (ctx, room) => ({ room: roomHash(room, ctx.ages), manifest: manifestHash(manifestOf(ctx, room.choices)) })
 const running = (job) => job?.status === 'running' && Date.now() - Date.parse(job.at) < JOB_MS
 
@@ -150,7 +150,7 @@ router.post('/photo', requireUser, route(async (req, res) => {
   }
   let old = null
   try {
-    const room = await save(ctx, (x) => { old = x.photo; return { ...x, revision: x.revision + 1, photo, job: running(x.job) ? x.job : null } }, revision)
+    const room = await save(ctx, (x) => { old = x.photo; return { ...x, profile: {...x.profile, geometry: undefined}, revision: x.revision + 1, photo, job: running(x.job) ? x.job : null } }, revision)
     // The photo that was replaced or removed is really deleted. A failure here never hides the new state.
     if (old?.path) await ctx.db.storage.from(BUCKET).remove([old.path]).catch((err) => console.error('your-room: replaced photo cleanup failed'))
     send(res, await view(ctx, room))

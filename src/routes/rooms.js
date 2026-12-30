@@ -1,16 +1,17 @@
+import { openRoom, manifestOf } from './yourRoom.js'
+import { renderRoom, checkTryOn } from '../lib/yourRoomRender.js'
+import { PROMPT_VERSION } from '../lib/yourRoomPrompt.js'
+import { emptyRoom, cleanProfile, preflight, packageItems } from '../lib/yourRoom.js'
 import { Router } from 'express'
 import { requireUser } from '../lib/auth.js'
 import { getAdmin, unwrap } from '../lib/supabaseAdmin.js'
 import { HttpError, requireString, route } from '../lib/http.js'
 import { isAllowedOrigin } from '../lib/origins.js'
 import {
-  collectProductImages,
-  copiedPackageRoom,
   fetchPackageImage,
   fetchProductImage,
   generateMixMatch,
   MAX_MIX_MATCH_PRODUCTS,
-  generateRoomVisualization,
   normalizeImage,
   parseImageDataUrl,
   resolvePackageImageUrl,
@@ -91,13 +92,10 @@ router.post(
     const db = getAdmin()
     const user = req.user
     const packageId = requireString(req.body?.packageId, 'packageId', { max: 120 })
-    const roomKey = requireString(req.body?.roomKey, 'roomKey', { max: 120, optional: true })
     const roomImage = parseImageDataUrl(req.body?.image)
-
+    const {ctx, room, assessment} = await legacyContext(req, packageId)
+    const roomKey = ctx.roomKey
     if (!user.isAdmin) {
-      const purchases = unwrap(await db.from('order_items').select('id').eq('user_id', user.id).limit(1))
-      if (purchases.length === 0) throw new HttpError(403, 'ההדמיה זמינה לאחר רכישת חבילת עיצוב')
-
       const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
       const { count, error } = await db
         .from('room_visualizations')
@@ -114,7 +112,7 @@ router.post(
     const origin = req.headers.origin
     const siteOrigin =
       origin && isAllowedOrigin(origin) ? origin : (process.env.FRONTEND_URL || 'https://petite-dreams.com').replace(/\/$/, '')
-    const packageImageUrl = resolvePackageImageUrl(req.body?.packageImageUrl, { siteOrigin, isAllowedOrigin })
+    const packageImageUrl = resolvePackageImageUrl(ctx.heroImage, { siteOrigin, isAllowedOrigin })
 
     const record = unwrap(
       await db
@@ -126,28 +124,10 @@ router.post(
 
     try {
       const packageImage = await fetchPackageImage(packageImageUrl)
-      const started = Date.now()
-      let result = await generateRoomVisualization({ packageImage, roomImage, timeoutMs: 50000 })
-      let verdict = await copiedPackageRoom({ output: result, packageImage, roomImage }).catch((err) => {
-        console.error('visualization compare failed', err?.message)
-        return { copied: false }
-      })
-      if (verdict.copied) {
-        console.warn('visualization copied the package room', verdict)
-        const retryBudget = 105000 - (Date.now() - started)
-        if (retryBudget > 20000) {
-          result = await generateRoomVisualization({
-            packageImage,
-            roomImage,
-            retry: true,
-            timeoutMs: Math.min(50000, retryBudget),
-          })
-          verdict = await copiedPackageRoom({ output: result, packageImage, roomImage }).catch(() => ({ copied: false }))
-        }
-      }
-      if (verdict.copied) {
-        throw new HttpError(502, 'ההדמיה חזרה על תמונת החבילה במקום החדר. נסו שוב')
-      }
+      const result = await renderRoom({manifest:manifestOf(ctx,{}), room, ages:ctx.ages,
+        photo:await normalizeImage(Buffer.from(roomImage.data,'base64'),'תמונת החדר',1600),
+        hero:packageImage, assessment})
+      await openRoom({user, body:{packageId,roomKey}})
       const extension = result.mimeType === 'image/jpeg' ? 'jpg' : result.mimeType === 'image/webp' ? 'webp' : 'png'
       const path = `${user.id}/${record.id}.${extension}`
       const { error: uploadError } = await db.storage
@@ -172,14 +152,21 @@ router.post(
   }),
 )
 
-let packageImagesCache = { at: 0, urls: new Set() }
-
-/** Every product image URL in the published packages (cached for 5 minutes). */
-async function publishedProductImages(db) {
-  if (Date.now() - packageImagesCache.at < 5 * 60 * 1000) return packageImagesCache.urls
-  const rows = unwrap(await db.from('app_packages').select('data'))
-  packageImagesCache = { at: Date.now(), urls: collectProductImages(rows.map((r) => r.data)) }
-  return packageImagesCache.urls
+// Older clients omitted the room key. Never guess between two purchases.
+async function legacyContext(req, packageId) {
+  let roomKey = req.body.roomKey
+  if (!roomKey) {
+    const rows = unwrap(await getAdmin().from('order_items').select('id')
+      .eq('user_id', req.user.id).eq('package_id', packageId).is('archived_at', null).limit(2))
+    if (!rows.length) throw new HttpError(403, 'החבילה לא נמצאה בחשבון')
+    if (rows.length !== 1) throw new HttpError(409, 'בחרו חדר באזור האישי')
+    roomKey = rows[0].id
+  }
+  const ctx = await openRoom({ user:req.user, body:{roomKey, packageId} })
+  if (process.env.YOUR_ROOM_RELEASE_REVISION !== PROMPT_VERSION)
+    throw new HttpError(503, 'ההדמיות ממתינות לבדיקות קבלה')
+  const room = {...emptyRoom(), photo:{source:'personal'}, profile:cleanProfile({skip:true},ctx.ages.length)}
+  return {ctx, room, assessment:preflight(room,ctx.ages)}
 }
 
 /**
@@ -208,15 +195,20 @@ router.post(
     if (products.length === 0 && !wallColor) throw new HttpError(400, 'בחרו לפחות מוצר אחד')
     if (products.length > MAX_MIX_MATCH_PRODUCTS) throw new HttpError(400, `אפשר לבחור עד ${MAX_MIX_MATCH_PRODUCTS} מוצרים בכל פעם`)
 
+    const {ctx, room} = await legacyContext(req, packageId)
+    const items = [...packageItems(ctx.categories), ...ctx.groups.filter(g=>g.key!=='shade').flatMap(g=>g.options)]
+    for (const product of products) {
+      const item = items.find(i=>i.image?.trim()===product.imageUrl)
+      if (!item) throw new HttpError(400,'אחד המוצרים לא נמצא בחבילה שנרכשה')
+      product.name = item.name
+    }
+    if (wallColor) {
+      const shade = ctx.groups.find(g=>g.key==='shade')?.options.find(o=>o.hex?.toLowerCase()===wallColor.hex.toLowerCase())
+      if (!shade) throw new HttpError(400,'גוון הקיר אינו בחבילה שנרכשה')
+      wallColor.name = shade.name
+    }
+    if (layoutNote) throw new HttpError(422,'לשינוי העמדה עברו למסך החדר שלכם')
     if (!user.isAdmin) {
-      const purchases = unwrap(await db.from('order_items').select('package_snapshot').eq('user_id', user.id))
-      if (purchases.length === 0) throw new HttpError(403, 'ההדמיה זמינה לאחר רכישת חבילת עיצוב')
-      // Only product photos that are part of a package (or of this buyer's orders) are fetched.
-      const published = await publishedProductImages(db)
-      const own = collectProductImages(purchases.map((o) => o.package_snapshot))
-      if (products.some((p) => !published.has(p.imageUrl) && !own.has(p.imageUrl))) {
-        throw new HttpError(400, 'אחד המוצרים לא נמצא בחבילה')
-      }
       const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
       const { count, error } = await db
         .from('room_visualizations')
@@ -253,6 +245,8 @@ router.post(
         console.warn('mix&match retry', err.message)
         result = await generateMixMatch({ roomImage, products: withImages, wallColor, layoutNote, timeoutMs: 100000 - (Date.now() - started) })
       }
+      await checkTryOn({output:result,photo:roomImage,room,ages:ctx.ages,products:withImages,wallColor})
+      await openRoom({user,body:{packageId,roomKey:ctx.roomKey}})
       const extension = result.mimeType === 'image/jpeg' ? 'jpg' : result.mimeType === 'image/webp' ? 'webp' : 'png'
       const path = `${user.id}/mix/${record.id}.${extension}`
       const { error: uploadError } = await db.storage

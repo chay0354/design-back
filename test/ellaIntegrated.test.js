@@ -71,3 +71,18 @@ test('integrated: measured geometry requires actual footprints and checks cleara
   profile.geometry.passages=[]
   assert.equal(preflight(room,[7]).status,'APPROX_VISUAL_ONLY')
 })
+
+test('partial measurements: opposite beds preserve the real gap and collisions still block',()=>{
+  const profile=cleanProfile({scenario:'existing',width:300,length:400,geometry:{
+    furniture:[{x:0,y:0,width:90,length:200,bedIndex:0},{x:210,y:0,width:90,length:200,bedIndex:1}]
+  }},2)
+  const room={...emptyRoom(),profile,photo:{source:'personal'}}
+  const assessment=preflight(room,[8,9])
+  assert.equal(assessment.status,'APPROX_VISUAL_ONLY')
+  assert.equal(assessment.clearances[0].actual,120)
+  assert.equal(assessment.clearances[0].comfortable,true)
+  profile.geometry.furniture[1].x=50
+  assert.equal(preflight(room,[8,9]).status,'UNSUPPORTED')
+  room.photo={source:'sample',sample:'two-beds'}
+  assert.equal(preflight(room,[8,9]).status,'APPROX_VISUAL_ONLY')
+})

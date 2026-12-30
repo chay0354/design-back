@@ -5,7 +5,10 @@ const numbers = (value = '') => (value.match(/\d+(?:\.\d+)?/g) || []).map(Number
 const offMains = (value = '') => /usb|סולל|נטענ|batter|rechargeable/i.test(value)
 const covers = (value, target, slack) => {
   const n = numbers(value)
-  return n.length > 0 && Math.min(...n) - slack <= target && Math.max(...n) + slack >= target
+  if (n.includes(target)) return true
+  // A list of alternatives is not a continuous range.
+  return n.length === 2 && /[0-9]\s*(?:v|hz)?\s*[-–—~]\s*[0-9]/i.test(value || '') &&
+    n[0] - slack <= target && n[1] + slack >= target
 }
 
 /**
@@ -20,6 +23,8 @@ export function lightingMissing(p) {
   if(!['shade','fixed','plug','usb','bulb'].includes(kind||''))out.push('סיווג סוג התאורה')
   if(!p.supplier?.trim()||!model||f.verifiedModel!==model)out.push('ספק ודגם/וריאציה מוכחים')
   if(!/^https:\/\//.test(source||'')||f.verifiedSource!==source||!f.manufacturerEvidence?.trim()||!f.checkedAt||!Number.isFinite(Date.parse(f.checkedAt)))out.push('מקור מפרט מדויק ותאריך אימות')
+  if(f.skuId && f.linkKeepsVariant !== 'yes')out.push('קישור שרכישה דרכו שומרת על הדגם שנבדק')
+  if(f.checkedAt && Date.parse(f.checkedAt)>Date.now()+86400000)out.push('תאריך האימות נמצא בעתיד')
   if(f.marketDelivery!=='verified_match')out.push('משלוח מאומת לישראל')
   if(f.marketRequirements!=='verified_match'||!f.requirementsEvidence?.trim())out.push('דרישות שוק ויבוא מאומתות')
   if(f.childUse!=='verified_match')out.push('שימוש בחדר ילדים לפי המפרט')
@@ -37,6 +42,6 @@ export function lightingMissing(p) {
   if(!f.powerSupply?.trim())out.push('ספק כוח / דרייבר לפי המפרט')
   if(!f.earthing?.trim())out.push('חיבור, תקע, הארקה ובידוד לפי המפרט')
   if(!f.socketRating?.trim())out.push('בית נורה והספק לפי המפרט')
-  if (!/^(כן|מתאים)/.test(f.israelFit?.trim() || '')) out.push('אישור התאמה לישראל')
+  if (!/^(כן|מתאים|מתאים לישראל)$/.test(f.israelFit?.trim() || '')) out.push('אישור התאמה לישראל')
   return out
 }

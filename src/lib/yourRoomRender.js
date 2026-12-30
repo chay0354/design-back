@@ -51,7 +51,7 @@ async function reject({ output, photo, hero, previous, room, ages, changed, rati
   const { width, height } = await sharp(output.buffer).metadata()
   if (Math.abs(Math.log(width / height / RATIOS[ratio])) > 0.15) return 'frame'
   if (hero && !changed) {
-    const verdict = await copiedPackageRoom({ output, packageImage: hero, roomImage: photo }).catch(() => ({ copied: false }))
+    const verdict = await copiedPackageRoom({ output, packageImage: hero, roomImage: photo }).catch(() => ({ copied: true }))
     if (verdict.copied) return 'copied the package room'
   }
   const shown = await normalizeImage(output.buffer, 'ההדמיה', 1024)
@@ -106,4 +106,12 @@ export async function renderRoom({ manifest, room, ages, photo, hero, previous, 
     console.warn('your-room: rejected', why)
   }
   throw new HttpError(502, REJECTED, { rejected: true })
+}
+
+export async function checkTryOn({output,photo,room,ages,products,wallColor}) {
+  const {width,height} = await sharp(bytes(photo)).metadata()
+  const refs = products.map(({name,image})=>({item:{name},image}))
+  const manifest = {chosen:refs.map(r=>r.item),wall:wallColor || 'unchanged',preserveAllOtherItems:true}
+  const why = await reject({output,photo,room,ages,refs,manifest,ratio:nearestRatio(width,height),timeoutMs:CHECK_MS})
+  if (why) throw new HttpError(502,'ההדמיה לא עברה את בדיקת האיכות ולכן לא הוצגה.')
 }

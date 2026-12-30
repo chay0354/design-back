@@ -196,20 +196,45 @@ export function preflight(room,ages=[]){
   const fail=(status,message)=>({status,message,beds:[]})
   const missingInput=missing(room)
   if(missingInput)return fail('NEEDS_INPUT',missingInput)
-  const targets=bedTargets(p,ages)
+  const targets=p.scenario==='existing'?ages.map(()=>'keep'):bedTargets(p,ages)
   const beds=targets.map((type,i)=>({child:i+1,age:Number.isFinite(ages[i])?ages[i]:null,type,...(bedDimensions(type,p.beds[i]?.actual)||{})}))
   if(p.scenario!=='existing' && (!ages.length||targets.length!==ages.length||beds.some(b=>b.type==='unknown')))return fail('NEEDS_INPUT','חסר גיל או הרכב שינה. עדכנו את פרטי החדר באזור המשפחה.')
   if(beds.some(b=>['bunk','loft'].includes(b.type)&&(b.age===null||b.age<6))|| (room.photo?.sample==='bunk'&&(!ages.length||ages.some(a=>!Number.isFinite(a)||a<6))))return fail('UNSUPPORTED','מיטה גבוהה אינה מתאימה לילד מתחת לגיל שש או כשגילו לא ידוע. בחרו מיטה נמוכה או חדר לדוגמה אחר.')
   if(beds.some(b=>b.type==='montessori'&&(b.age===null||b.age<1)))return fail('UNSUPPORTED','לתינוק נדרש פתרון שינה מותאם גיל והוראות יצרן; אין להמחיש מיטת רצפה כפתרון שינה לתינוק.')
   if(beds.some(b=>b.type==='trundle'&&!b.openWidth)&&p.layout==='change')return fail('NEEDS_INPUT','להמחשת מיטה נפתחת בסידור אחר נדרשת מידת הפתיחה בפועל.')
   if(measured(p)&&room.photo.source!=='sample'&&beds.some(b=>b.source==='actual_exterior'&&!((b.width<=p.width&&b.length<=p.length)||(b.length<=p.width&&b.width<=p.length))))return fail('UNSUPPORTED','מידות המיטה שהוזנו חורגות ממידות החדר.')
-  const g=p.geometry
-  if(measured(p)&&room.photo.source!=='sample'&&g?.complete&&g.furniture.length>=beds.length&&g.openings.length&&g.operations.length&&g.passages?.length&&beds.every((b,i)=>b.source==='actual_exterior'&&g.furniture.some(r=>r.bedIndex===i&&((r.width===b.width&&r.length===b.length)||(r.width===b.length&&r.length===b.width))))){
+  const clearances=[]
+  const g=measured(p)&&room.photo.source==='personal' ? p.geometry : undefined
+  if(g){
+    const indices=g.furniture.filter(r=>r.bedIndex!==undefined).map(r=>r.bedIndex)
+    if(new Set(indices).size!==indices.length||indices.some(i=>i>=beds.length))
+      return fail('NEEDS_INPUT','בדקו את שיוך המיטות להרכב החדר.')
+    for(const index of indices){
+      const r=g.furniture.find(item=>item.bedIndex===index)
+      const bed=beds[index]
+      if(bed.source==='actual_exterior'&&!((r.width===bed.width&&r.length===bed.length)||(r.width===bed.length&&r.length===bed.width)))
+        return fail('NEEDS_INPUT','מידות המיטה שונות מהמידות במיקום שהוזן. בדקו את שתי המדידות.')
+      if(bed.type==='keep')Object.assign(bed,{source:'actual_exterior',width:r.width,length:r.length})
+    }
     const all=[...g.furniture,...g.openings,...g.operations]
     if(all.some(r=>r.x+r.width>p.width||r.y+r.length>p.length)||g.furniture.some((r,i)=>g.furniture.slice(i+1).some(q=>overlap(r,q))||[...g.openings,...g.operations].some(q=>overlap(r,q))))return fail('UNSUPPORTED','המיקומים שהוזנו חוסמים מעבר או פתיחה, או חורגים מגבולות החדר.')
-    const clearances=g.passages.map(p=>({use:p.use,actual:p.width,minimum:SPATIAL_RULESET.clearance_guidance.find(r=>r.use===p.use).minimum_cm}))
+    clearances.push(...g.passages.map(p=>({use:p.use,actual:p.width,minimum:SPATIAL_RULESET.clearance_guidance.find(r=>r.use===p.use).minimum_cm})))
+    const pair = g.furniture.filter(r=>r.bedIndex!==undefined).sort((a,b)=>a.x-b.x)
+    if(pair.length===2){
+      const [left,right]=pair
+      const between = left.x===0 && right.x+right.width===p.width &&
+        left.length>left.width && right.length>right.width &&
+        left.y<right.y+right.length && right.y<left.y+left.length
+      if(between){
+        const use='center_between_opposite_parallel_beds'
+        const rule=SPATIAL_RULESET.clearance_guidance.find(r=>r.use===use)
+        const actual=right.x-left.width
+        clearances.push({use,actual,minimum:rule.minimum_cm,comfortable:actual>=rule.comfortable_cm})
+      }
+    }
     if(clearances.some(c=>c.actual<c.minimum))return fail('UNSUPPORTED','מרווח שנמדד נמוך מערך התכנון המנחה של הסטודיו. בדקו העמדה אחרת; אין מדובר בקביעת תקן בטיחות.')
-    return {status:'MEASURED_INPUT_CHECKED',clearances,message:'בדיקת התנגשויות בסיסית של הנתונים שהוזנו בלבד; אינה אישור התאמה או בטיחות.',beds,geometry:g}
+    if(g.complete&&g.furniture.length&&g.openings.length&&g.operations.length&&g.passages.length&&beds.length&&beds.every((b,i)=>b.source==='actual_exterior'&&indices.includes(i)))
+      return {status:'MEASURED_INPUT_CHECKED',clearances,message:'בדיקת התנגשויות בסיסית של הנתונים שהוזנו בלבד; אינה אישור התאמה או בטיחות.',beds,geometry:g}
   }
-  return {status:'APPROX_VISUAL_ONLY',message:'המחשה משוערת להשראה בלבד. אינה מדידה, תוכנית אדריכלית או אישור התאמה ובטיחות.',beds}
+  return {status:'APPROX_VISUAL_ONLY',...(g?{geometry:g,clearances}:{}),message:'המחשה משוערת להשראה בלבד. אינה מדידה, תוכנית אדריכלית או אישור התאמה ובטיחות.',beds}
 }

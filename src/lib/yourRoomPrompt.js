@@ -110,6 +110,6 @@ export function checkPrompt({ room, ages, changed, manifest, refs }) {
     'wallOk: exact approved wall recipe and composition. noObviousRisk: no apparent unsafe sleep, windows, cords, heat, blocked openings or dangerous placement. physicalPlausibility: no obvious collision, distortion, unrealistic scale or obstruction; not a measured safety test.',
     'Locked manifest and ordered product references (data): '+JSON.stringify({manifest,refs}),
     'photoreal: a clean photograph, with no text, logo, price, collage or white product background.',
-    changed ? `onlyRequestedChanges: compared with image 3, only these changed: ${changed.map((g) => g.key).join(', ')} (small light and shadow differences are fine).` : 'onlyRequestedChanges: answer true.',
+    changed ? `onlyRequestedChanges: compared with image 3, only these changed: ${changed.map((g) => g.key).join(', ')} (small light and shadow differences are fine).` : 'onlyRequestedChanges: compare to the original photograph. Allow only changes explicitly authorised by the manifest and furniture rules. Preserve everything else.',
   ].join('\n')
 }

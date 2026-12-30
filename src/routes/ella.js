@@ -9,7 +9,7 @@ import { rateLimiter } from '../lib/rateLimit.js'
 import { answerRecordScenario, answerScenario, SCENARIOS, TEST_ROOM } from '../lib/ella/qa.js'
 import { siteTexts } from './help.js'
 import { liveFeatures } from '../lib/liveFeatures.js'
-import { addGap, gapsView, normalizeGap, updateGap } from '../lib/ella/improvement.js'
+import { observe, report, syntheticResult, suiteKey, versionKey, gapsView, normalizeGap, updateGap } from '../lib/ella/improvement.js'
 import { buildManifest, mixGroups, cleanChoices, readRoom } from '../lib/yourRoom.js'
 import { normalizeImage } from '../lib/roomVisualizer.js'
 import { approveMany, createGapRecord, checklistDone, decide, ellaAnswer, ellaPrompt, isOpen, knowledge, missingCore, missingPublished, releaseReady, recordQA, publishRecord, withdrawRecord, publishedRecords, savedChoices, SCREENS, keepNote, keptNotes, ownPick } from '../lib/ella/ella.js'
@@ -112,7 +112,8 @@ router.post('/chat', requireUser, route(async (req, res) => {
     try {
       const parsed=JSON.parse(raw.trim().replace(/^```(?:json)?\s*|\s*```$/g,''))
       const gap=normalizeGap(parsed.gap,publishedRecords(current).map(x=>x.id),{usedIds:Array.isArray(parsed.sources)?parsed.sources:[]})
-      if(gap) await mutateSetting('ella_improvement',s=>addGap(s,gap))
+      const publications=publishedRecords(current),version=versionKey(publications)
+      await mutateSetting('ella_improvement',s=>observe(s,{event:req.body.eventId,version,publications,gap,fallback:parsed.fallback}))
     } catch { /* no customer content or error payload is logged */ }
   }
   res.json(answer)
@@ -135,7 +136,10 @@ router.post('/keep', requireUser, route(async (req, res) => {
 
 const canApprove = user => user?.isAdmin && user.authEmail === 'studio@petite-dreams.com'
 const hagar = req => { if(!canApprove(req.user))throw new HttpError(403,'רק הגר רשאית לאשר ולפרסם ידע מקצועי') }
-const adminView = async (current,user) => ({ enabled: current.enabled === true, ...gates(current, false), scenarios: SCENARIOS.length, open:isOpen(current), missing:missingCore(current),missingPublished:missingPublished(current), releaseReady:releaseReady(), canApprove:canApprove(user), improvement:current.improvement===true,records:knowledge(current),gaps:gapsView(await getSetting('ella_improvement')) })
+const adminView = async (current,user) => {
+  const improvement=await getSetting('ella_improvement') || {}
+  return {report:report(improvement), enabled: current.enabled === true, ...gates(current, false), scenarios: SCENARIOS.length, open:isOpen(current), missing:missingCore(current),missingPublished:missingPublished(current), releaseReady:releaseReady(), canApprove:canApprove(user), improvement:current.improvement===true,records:knowledge(current),gaps:gapsView(improvement)}
+}
 const sendView=async(res,req,next)=>res.json(await adminView(next,req.user))
 const checked = next => {if(!next)throw new HttpError(409,'הרשומה השתנתה או שחסרה ראיית אישור/בדיקה. יש לרענן.');return next}
 router.get('/knowledge', requireAdmin, route(async (req,res)=>sendView(res,req,await state())))
@@ -155,7 +159,9 @@ router.post('/scenarios/:id',requireAdmin,route(async(req,res)=>{
   const scenario=SCENARIOS.find(x=>x.id===req.params.id)
   if(!scenario)throw new HttpError(404,'התרחיש לא נמצא')
   const [current,texts]=await Promise.all([state(),siteTexts()])
-  res.json(await answerScenario(scenario,{state:current,texts}))
+  const result=await answerScenario(scenario,{state:current,texts})
+  if(current.improvement===true)await mutateSetting('ella_improvement',s=>syntheticResult(s,knowledge(current),scenario,result,suiteKey(SCENARIOS)))
+  res.json(result)
 }))
 router.post('/knowledge/:id/qa',requireAdmin,route(async(req,res)=>{
   const current=await state(),record=knowledge(current).find(x=>x.id===req.params.id&&x.revision===req.body?.revision)

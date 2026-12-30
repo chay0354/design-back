@@ -1,3 +1,7 @@
+import {randomUUID} from 'node:crypto'
+import {getSetting,mutateSetting} from './settings.js'
+import {observe,normalizeGap} from './ella/improvement.js'
+import {PROMPT_VERSION} from './yourRoomPrompt.js'
 import sharp from 'sharp'
 import { HttpError } from './http.js'
 import { generateWithFallback } from './geminiModels.js'
@@ -24,7 +28,7 @@ async function references(items, required) {
       const image = await fetchProductImage(item.image)
       return { item, image: await normalizeImage(bytes(image), 'תמונת המוצר', 768) }
     } catch (err) {
-      if (required) throw new HttpError(502, `לא הצלחנו לטעון את התמונה של ״${item.name}״. הבחירות נשמרו, אפשר לנסות שוב בעוד כמה דקות.`)
+      if (required) throw Object.assign(new HttpError(502, `לא הצלחנו לטעון את התמונה של ״${item.name}״. הבחירות נשמרו, אפשר לנסות שוב בעוד כמה דקות.`),{metric:'reference'})
       console.warn('your-room: fixed item without a picture', err?.message)
       return null
     }
@@ -64,7 +68,7 @@ async function reject({ output, photo, hero, previous, room, ages, changed, rati
     { privateContext:true, timeoutMs },
   )
   let answer
-  try { answer = JSON.parse((json.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').replace(/^```json|```$/g, '')) } catch { throw new HttpError(502, FAILED) }
+  try { answer = JSON.parse((json.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').replace(/^```json|```$/g, '')) } catch { throw Object.assign(new HttpError(502, FAILED),{metric:'invalidQA'}) }
   const failed = ['sameRoom', 'openingsKept', 'furnitureOk', 'photoreal', 'onlyRequestedChanges','bedsOk','productFidelity','wallOk','noObviousRisk','physicalPlausibility'].filter((k) => answer?.[k] !== true)
   return failed.length ? failed.join(', ') : ''
 }
@@ -73,14 +77,34 @@ async function reject({ output, photo, hero, previous, room, ages, changed, rati
  * One visualization: the first picture of a room, or (changed) an edit of the last one with only the changed groups.
  * Checked before it is returned; one more try when there is time, otherwise an honest failure.
  */
-export async function renderRoom({ manifest, room, ages, photo, hero, previous, changed, assessment, previousManifest }) {
+async function trackedRender(work) {
+  const rejected=[]
+  try {
+    return await work(rejected)
+  } catch(err) {
+    if(!err?.details?.rejected)rejected.push(err.metric || 'provider')
+    throw err
+  } finally {
+    if(rejected.length) {
+      try {
+        if((await getSetting('ella'))?.improvement===true){
+          const event=randomUUID()
+          const gap=normalizeGap({topic_key:'render_quality',reason_code:'RENDER_QA_FAILURE'},[],{operational:true})
+          await mutateSetting('ella_improvement',s=>observe(s,{event,version:PROMPT_VERSION,gap,rejected}))
+        }
+      } catch { /* Analytics cannot prevent delivery or expose private inputs. */ }
+    }
+  }
+}
+export const renderRoom = input => trackedRender(rejected=>renderChecked(input,rejected))
+async function renderChecked({ manifest, room, ages, photo, hero, previous, changed, assessment, previousManifest },rejected) {
   const started = Date.now()
   const left = () => BUDGET_MS - (Date.now() - started)
   const { width, height } = await sharp(bytes(photo)).metadata()
   const ratio = nearestRatio(width, height)
   const edit = Boolean(changed?.length && previous)
   const wanted = manifest.chosen
-  if(manifest.fixed.filter(f=>/^https?:\/\//.test(f.image)).length>MAX_FIXED_IMAGES)throw new HttpError(422,'קיימים יותר פריטי ייחוס מכפי שניתן לבדוק בהדמיה אחת. נדרשת בדיקת סטודיו.')
+  if(manifest.fixed.filter(f=>/^https?:\/\//.test(f.image)).length>MAX_FIXED_IMAGES)throw Object.assign(new HttpError(422,'קיימים יותר פריטי ייחוס מכפי שניתן לבדוק בהדמיה אחת. נדרשת בדיקת סטודיו.'),{metric:'manifest'})
   const oldItems=edit&&previousManifest?previousManifest.chosen.filter(c=>changed.some(g=>g.key===c.key)):[]
   const [chosen, fixed, oldRefs] = await Promise.all([references(wanted, true), references(manifest.fixed.filter((f) => /^https?:\/\//.test(f.image)).slice(0, MAX_FIXED_IMAGES), true),references(oldItems,true)])
   const parts = [
@@ -94,7 +118,7 @@ export async function renderRoom({ manifest, room, ages, photo, hero, previous, 
   if(assessment?.status==='APPROX_VISUAL_ONLY' && room.profile.scenario!=='existing') {
     const {json}=await generateWithFallback('text',{contents:[{role:'user',parts:[{text:'Preflight only, never infer measurements. Is the visible scene sufficient to illustrate the requested changes without apparent safety risk or invented geometry? Return JSON {"adequate":boolean,"noObviousRisk":boolean}. Input: '+JSON.stringify({profile:room.profile,beds:assessment.beds})},{inlineData:photo}]}],generationConfig:{temperature:0,responseMimeType:'application/json'}},{privateContext:true,timeoutMs:12000})
     let v;try{v=JSON.parse((json.candidates?.[0]?.content?.parts||[]).map(p=>p.text||'').join(''))}catch{}
-    if(v?.adequate!==true||v?.noObviousRisk!==true)throw new HttpError(422,'לא ניתן להמחיש את ההעמדה בבטחה מהתמונה הזו. נסו צילום ברור יותר או שמרו את ההעמדה הקיימת.')
+    if(v?.adequate!==true||v?.noObviousRisk!==true)throw Object.assign(new HttpError(422,'לא ניתן להמחיש את ההעמדה בבטחה מהתמונה הזו. נסו צילום ברור יותר או שמרו את ההעמדה הקיימת.'),{metric:'preflight'})
   }
   let why = ''
   for (let attempt = 0; attempt < Math.min(2,Math.max(1,Number(process.env.YOUR_ROOM_MAX_ATTEMPTS)||1)); attempt++) {
@@ -103,15 +127,16 @@ export async function renderRoom({ manifest, room, ages, photo, hero, previous, 
     const output = await paint(attempt ? [...parts, { text: `The previous attempt was rejected (${why}). Keep the original room, its openings and its furniture rules exactly.` }] : parts, ratio, timeoutMs)
     why = await reject({ output, photo, hero, previous, room, ages, changed: edit ? changed : null, ratio, manifest, refs:[...chosen,...fixed,...oldRefs.map(x=>({...x,item:{...x.item,name:'Previous option: '+x.item.name}}))], timeoutMs: Math.max(5000, Math.min(CHECK_MS, left())) })
     if (!why) return { ...output, edit, qa: true }
-    console.warn('your-room: rejected', why)
+    rejected.push(why)
   }
   throw new HttpError(502, REJECTED, { rejected: true })
 }
 
-export async function checkTryOn({output,photo,room,ages,products,wallColor}) {
+export const checkTryOn = input => trackedRender(rejected=>checkTryOnResult(input,rejected))
+async function checkTryOnResult({output,photo,room,ages,products,wallColor},rejected) {
   const {width,height} = await sharp(bytes(photo)).metadata()
   const refs = products.map(({name,image})=>({item:{name},image}))
   const manifest = {chosen:refs.map(r=>r.item),wall:wallColor || 'unchanged',preserveAllOtherItems:true}
   const why = await reject({output,photo,room,ages,refs,manifest,ratio:nearestRatio(width,height),timeoutMs:CHECK_MS})
-  if (why) throw new HttpError(502,'ההדמיה לא עברה את בדיקת האיכות ולכן לא הוצגה.')
+  if (why) { rejected.push(why); throw new HttpError(502,'ההדמיה לא עברה את בדיקת האיכות ולכן לא הוצגה.',{rejected:true}) }
 }

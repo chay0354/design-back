@@ -86,3 +86,42 @@ test('partial measurements: opposite beds preserve the real gap and collisions s
   room.photo={source:'sample',sample:'two-beds'}
   assert.equal(preflight(room,[8,9]).status,'APPROX_VISUAL_ONLY')
 })
+
+import {observe,report,syntheticResult} from '../src/lib/ella/improvement.js'
+test('anonymous retry window, publication comparison and evidence-bound closure',()=>{
+ const gap=normalizeGap({intent:'design',topic_key:'styling',reason_code:'NO_APPROVED_GUIDANCE'})
+ const event='facade00-0000-4000-8000-000000000001'
+ const input={event,version:'one',gap,fallback:'missing_measurement'}
+ const first=observe({},input)
+ assert.equal(observe(first,input),first)
+ assert.ok(!JSON.stringify(first).includes(event))
+ const id=gapsView(first)[0].gap_id
+ const record={id:'TEXTILE-01',revision:'1',publishedRevision:'1',publishedAt:'2026-12-30',qa:{pass:true,evidence:'OK',hash:'x'}}
+ const closing={linkedRecord:record.id,reason:'VERIFIED_PUBLICATION',status:'resolved',revision:'1'}
+ assert.equal(updateGap(first,id,closing,[record]),null)
+ record.runtimeQA={revision:'1',pass:true,sourceUsed:true,at:'2026-12-30'}
+ const next=updateGap(first,id,closing,[record])
+ const final=observe(next,{version:'two',publications:[record],fallback:'private input'})
+ assert.equal(report(final).trends[0].before,1)
+ assert.equal(report(final).trends[0].after,0)
+ assert.ok(!JSON.stringify(final).includes('private input'))
+})
+test('only same-suite synthetic results compare; no replies persisted',()=>{
+ const run=(s,revision,status,suite)=>syntheticResult(s,[{id:'r',revision}],{id:'Q01'},{status,pass:status==='PASS',reply:'private input'},suite)
+ const state=run(run(run({},1,'PASS','a'),2,'FAIL','b'),3,'FAIL','a')
+ assert.deepEqual(report(state).synthetic[2].regressed,['Q01'])
+ assert.ok(!JSON.stringify(state).includes('private input'))
+ const stats=observe({},{version:'v',rejected:['sameRoom, bedsOk','other private reason']})
+ assert.equal(report(stats).metrics[0].attempts,2)
+ assert.deepEqual(report(stats).metrics[0].rejections,{sameRoom:1,bedsOk:1,other:1})
+})
+test('catalog correction must be routed and manually verified at source',()=>{
+ const gap=normalizeGap({intent:'catalog',topic_key:'product_data',reason_code:'UNVERIFIED_PRODUCT_DATA'})
+ const initial=addGap({},gap)
+ const id=gapsView(initial)[0].gap_id
+ const action={status:'resolved',reason:'BUILDER_VERIFIED',verified:true}
+ assert.equal(updateGap(initial,id,action,[]),null)
+ const routed=updateGap(initial,id,{status:'routed_to_owner'},[])
+ assert.equal(updateGap(routed,id,{...action,verified:false},[]),null)
+ assert.equal(updateGap(routed,id,action,[]).gaps[id].history.at(-1).evidence.manual,true)
+})

@@ -11,8 +11,6 @@ import { fetchPackageImage, normalizeImage, parseImageDataUrl, resolvePackageIma
 import { renderRoom } from '../lib/yourRoomRender.js'
 import { PROMPT_VERSION } from '../lib/yourRoomPrompt.js'
 import { buildManifest, changedGroups, cleanChoices, cleanProfile, JOB_MS, manifestHash, missing, preflight, mixGroups, pickedNames, readRoom, roomHash, SAMPLES } from '../lib/yourRoom.js'
-import { getSetting, mutateSetting } from '../lib/settings.js'
-import { addGap, normalizeGap } from '../lib/ella/improvement.js'
 import { packageSnapshots } from './checkout.js'
 
 /**
@@ -231,9 +229,6 @@ router.post('/render', requireUser, route(async (req, res) => {
   } catch (err) {
     const message = err instanceof HttpError ? err.message : 'לא הצלחנו ליצור את ההדמיה. התמונה והבחירות שלכם נשמרו, אפשר לנסות שוב.'
     await save(ctx, (x) => (x.job?.id === jobId ? { ...x, job: { status: 'failed', at: x.job.at, message } } : null)).catch((e) => console.error('your-room: job state', e?.message))
-    if(recordId && (err?.details?.rejected===true || !(err instanceof HttpError))) {
-      try {if((await getSetting('ella'))?.improvement===true)await mutateSetting('ella_improvement',s=>addGap(s,normalizeGap({topic_key:'render_quality',reason_code:'RENDER_QA_FAILURE'},[],{operational:true})))} catch {/* no raw logs */}
-    }
     if (recordId) await ctx.db.from('room_visualizations').update({ status: 'failed', error: err instanceof HttpError ? 'RENDER_REJECTED_OR_BLOCKED' : 'RENDER_FAILED' }).eq('id', recordId)
     if (err instanceof HttpError) throw err
     console.error('your-room: render failed')

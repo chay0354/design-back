@@ -2,7 +2,7 @@ import { CHECKLIST_TASKS, DOMAINS, RECORDS } from './records.js'
 import { ELLA_RUNTIME_REVISION, SYSTEM_RULES } from './rules.js'
 import { SPATIAL_RULESET } from '../spatialRules.js'
 import { createHash } from 'node:crypto'
-import { GAP_PROMPT } from './improvement.js'
+import { GAP_PROMPT, fallbackPrompt } from './improvement.js'
 import { EMAIL_CTA, gatesFrom, knowledgeText, sharedSources, SUPPORT_EMAIL } from '../assistant/prompt.js'
 
 /** Site pages Ella may link to. Anything else, apart from the room's own product links, is shown as text only. */
@@ -29,7 +29,7 @@ export function knowledge(state = {}) {
     for (const field of Object.keys(FIELDS)) if (typeof own[field]==='string') record[field] = own[field]
     const revision = `${base.version}.${own.edit || 0}`
     const qa = own.qa?.revision === revision && own.qa?.hash === digest(record) && own.qa?.runtimeRevision === ELLA_RUNTIME_REVISION ? own.qa : null
-    return { ...applyMetadata(record), status: approved ? 'approved' : 'draft', revision, approvedAt: approved ? own.at || '' : '', approvedBy: approved ? own.by || '' : '', publishedRevision: active?.revision || '', publishedAt: active?.publishedAt || '', qa, canRollback: (own.history || []).some((x) => x.published?.baseVersion === base.version && x.published?.runtimeRevision === ELLA_RUNTIME_REVISION && x.published?.qa?.pass === true) }
+    return { ...applyMetadata(record), status: approved ? 'approved' : 'draft', revision, approvedAt: approved ? own.at || '' : '', approvedBy: approved ? own.by || '' : '', publishedRevision: active?.revision || '', runtimeQA:active?.runtimeQA, publishedAt: active?.publishedAt || '', qa, canRollback: (own.history || []).some((x) => x.published?.baseVersion === base.version && x.published?.runtimeRevision === ELLA_RUNTIME_REVISION && x.published?.qa?.pass === true) }
   })
 }
 const historyOf = (own) => own ? [...(own.history || []), Object.fromEntries(Object.entries(own).filter(([k]) => k !== 'history'))] : []
@@ -232,12 +232,13 @@ ${usable(state, live, preview).map((x) => `[${x.id}] ${x.topic}\n${x.text}${x.gu
 ${roomContext(item, live)}
 
 ## מבנה הפלט
-מחזירים JSON בלבד: {"answer": "התשובה בעברית", "actions": [], "products": [], "shades": [], "sources": [], "gap": null}
+מחזירים JSON בלבד: {"answer": "התשובה בעברית", "actions": [], "products": [], "shades": [], "sources": [], "gap": null, "fallback": null}
 - actions: עד שני מפתחות, רק כשהם הצעד הבא המועיל: ${Object.keys(ACTIONS).join(', ')}.
 - products: עד שלושה שמות פריטים שדובר עליהם, בדיוק כפי שהם כתובים ברשימת החדר או בחלופות שאצר הסטודיו.
 - shades: עד ארבעה שמות, רק מתוך גווני הקיר שאפשר לבחור.
 - sources: מזהי ידע פנימיים שנעשה בהם שימוש בפועל, רק מן המקורות הזמינים כאן. לא להציגם ללקוח.
 ${GAP_PROMPT}
+${fallbackPrompt}
 - אין צורך = רשימה ריקה. ב־answer מותר קישור רק בפורמט [טקסט](כתובת), ורק לפריט מרשימת החדר או: ${Object.entries(LINKS).map(([p, l]) => `[${l}](${p})`).join(', ')}.`
 }
 

@@ -79,6 +79,15 @@ export async function saveAiSettings({ prompts = {}, costPerImage }) {
   })
 }
 
+/** The moodboard JPEG of a render request: the very file the studio approved (same hash), or the request stops with a reason. */
+export async function loadMoodboard(ref, ctx, load = loadImage) {
+  if (!ref?.url || !/^[0-9a-f]{64}$/.test(String(ref.sha256 || ''))) throw new HttpError(400, 'תמונת המודבורד לא צורפה לבקשת ההדמיה. יש לרענן את הסטודיו ולייצא שוב.')
+  const image = await load(ref.url, ctx)
+  if (image.mimeType !== 'image/jpeg' || crypto.createHash('sha256').update(Buffer.from(image.data, 'base64')).digest('hex') !== ref.sha256)
+    throw new HttpError(409, 'קובץ המודבורד לא תואם לגרסה שאושרה. יש לייצא אותו שוב.')
+  return image
+}
+
 /** Images may come only from the site or from the package-images storage. */
 async function loadImage(url, ctx) {
   const resolved = resolvePackageImageUrl(url, ctx)
@@ -123,7 +132,9 @@ export async function generateDesignVariant(input, ctx) {
     return {url:storage.getPublicUrl(path).data.publicUrl,model:'studio-collage'}
   }
   if (!process.env.GEMINI_API_KEY) throw new HttpError(503, 'שירות ה-AI (Gemini) לא מוגדר בשרת')
-  const studioPrompt=mode==='studio-render' ? 'Photorealistic interior design. Furnish this supplied room with the actual supplied product references. Keep the architecture, centered window and floor; use a 2.40m ceiling, natural Roman shade, camera inside room without doorframe, bed in corner; keep actual dimensions, realistic materials. One painted wall unless designer specifies otherwise. No cornices. Do not invent substitute products; keep locked references exactly.' : mode==='studio-angle' ? STUDIO_ANGLE_PROMPT : ''
+  const studioPrompt=mode==='studio-render' ? 'Photorealistic interior design. Furnish this supplied room with the actual supplied product references. Keep the architecture, centered window and floor; use a 2.40m ceiling, natural Roman shade, camera inside room without doorframe, bed in corner; keep actual dimensions, realistic materials. One painted wall unless designer specifies otherwise. No cornices unless the designer asks for a horizontal moulding on the paint line. Do not invent substitute products; keep locked references exactly.' : mode==='studio-angle' ? STUDIO_ANGLE_PROMPT : ''
+  // Studio V18: the approved moodboard is attached as a real picture. If it cannot be read, nothing is sent (and nothing is charged).
+  const moodboard = mode === 'studio-render' ? await loadMoodboard(refs.moodboard, ctx) : null
   const key = { paint: 'paint', 'covering-replace': 'coveringReplace', 'paint-to-covering': 'paintToCovering', touchup: 'touchup', teaser: 'teaser' }[mode]
   if (!key && !studioPrompt) throw new HttpError(400, 'סוג פעולה לא תקין')
   const colors = (scale?.colors || []).map((c) => `${c.role ? `${c.role}: ` : ''}${c.name} ${c.hex}${c.code ? ` (code ${c.code})` : ''}`).join('; ')
@@ -151,6 +162,13 @@ export async function generateDesignVariant(input, ctx) {
   if ((mode === 'covering-replace' || mode === 'paint-to-covering') && refs.coveringImage) {
     parts.push({ text: 'Real wall covering reference — use exactly this pattern and color:' }, { inlineData: await loadImage(refs.coveringImage, ctx) })
   }
+  if (moodboard) {
+    if (refs.brief) parts.push({ text: `Approved design decisions:\n${String(refs.brief).slice(0, 7000)}` })
+    parts.push(
+      { text: 'Approved moodboard of this exact version. Use it for the complete item selection, materials, palette and mood. It is a flat board, not a room: do not copy its layout, captions or frames. For the exact shape, size and finish of a product, its own reference below decides.' },
+      { inlineData: moodboard },
+    )
+  }
   for (const [index,extra] of (refs.extra || []).slice(0, mode.startsWith('studio-') || refs.studio===true ? 12 : 4).entries()) parts.push({ text: 'Additional reference: '+String(refs.labels?.[index]||'').slice(0,350) }, { inlineData: await loadImage(extra, ctx) })
 
   if(mode==='studio-angle')parts.push({text:'FINAL PRIORITY: '+STUDIO_ANGLE_PROMPT})
@@ -169,5 +187,5 @@ export async function generateDesignVariant(input, ctx) {
   const storage = getAdmin().storage.from('package-images')
   const { error } = await storage.upload(path, Buffer.from(image.data, 'base64'), { contentType: mimeType, upsert: false })
   if (error) throw error
-  return { url: storage.getPublicUrl(path).data.publicUrl, model }
+  return { url: storage.getPublicUrl(path).data.publicUrl, model, ...(moodboard ? { renderRequestId: String(refs.moodboard.renderRequestId || '').slice(0, 60) } : {}) }
 }

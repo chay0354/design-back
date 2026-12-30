@@ -35,6 +35,7 @@ export function validateQueueJobs(body, estimate){
   const normalized=jobs.map(j=>{
     const input=j?.input
     if(typeof j?.boardId!=='string'||j.boardId.length>80||typeof j.fingerprint!=='string'||j.fingerprint.length>160||!types.includes(input?.mode)||typeof input.sourceUrl!=='string'||input.sourceUrl.length>2000||!Array.isArray(input.refs?.extra)||input.refs.extra.length>12||input.refs.extra.length===0||input.refs.extra.some(x=>typeof x!=='string'||x.length>2000)||!input.scale||JSON.stringify(input).length>35000)throw new HttpError(400,'נתוני הפקה לא תקינים')
+    if(input.mode==='studio-render'&&(typeof input.refs.moodboard?.url!=='string'||!/^[0-9a-f]{64}$/.test(String(input.refs.moodboard?.sha256||''))))throw new HttpError(400,'תמונת המודבורד לא צורפה לבקשת ההדמיה. יש לרענן את הסטודיו ולייצא שוב.')
     const kind=input.mode==='studio-teaser'?'teaser':input.mode==='studio-angle'?'angle':input.mode==='touchup'?'touchup':'render'
     if(kind==='angle'&&![1,2,3].includes(j.angle))throw new HttpError(400,'זווית לא תקינה')
     const cost=kind==='teaser'?0:estimate

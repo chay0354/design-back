@@ -59,3 +59,58 @@ test('assistant: page type is non-personal', () => {
 test('help bot: extra knowledge from the team is included', () => {
   assert.match(systemPrompt({ texts: { 'help.knowledge': 'שעות פעילות: א׳–ה׳' } }), /שעות פעילות/)
 })
+
+import { suggestions, DEFAULT_GATES, knowledgeText } from '../src/lib/assistant/prompt.js'
+import { compose, guarded, obvious } from '../src/lib/assistant/guard.js'
+
+const context = {page:'/', gates:DEFAULT_GATES, price:517, eligible:null, sources:''}
+function direct(question, extra = {}) {
+  return compose(obvious(question),{...context,question,...extra})?.reply
+}
+test('prelaunch 01: contextual suggestions and service boundaries',()=>{
+  for(const page of ['/','/preview','/questionnaire','/faq']){
+    assert.deepEqual(suggestions(page,DEFAULT_GATES),['מה כוללת חבילת העיצוב?', 'איך השירות עובד?', 'כמה עולה חבילת עיצוב?', 'האם אוכל לראות את העיצוב בחדר שלי?'])
+  }
+  assert.doesNotMatch(suggestions('/package/',DEFAULT_GATES).join(),/Ella/)
+  assert.match(direct('מה כוללת החבילה?'),/אינה כוללת את המוצרים/)
+  assert.doesNotMatch(direct('מה מקבלים?',{gates:{always:true}}),/Ella|Club|מדריכים/)
+  assert.doesNotMatch(direct('איך בוחרים גוונים?',{gates:{always:true}}),/Mix|Ella/)
+  assert.match(direct('איך בוחרים גוונים?'),/ארבעה/)
+  assert.doesNotMatch(knowledgeText().technical, /צילום של כרטיס/)
+})
+test('prelaunch 01: price follows verified context only',()=>{
+  for(const price of [517,614])assert.match(direct('כמה עוחלה?',{price}),new RegExp(price+' ₪'))
+  assert.doesNotMatch(direct('כמה עולה חבילה?',{price:null}),/₪|\[המחיר/)
+  assert.doesNotMatch(direct('כמה זה עולה לי?'),/₪/)
+  assert.doesNotMatch(direct('כמה עולה חבילה נוספת?'),/₪|Ella/)
+  assert.match(knowledgeText(DEFAULT_GATES,517).business,/517 ₪/)
+})
+test('prelaunch 01: no private CTA without both active Ella and an eligible room',()=>{
+  const gates={...DEFAULT_GATES,ella:true}
+  const q='איזה שטיח יתאים אצלנו עם המיטה?'
+  for(const extra of [{eligible:true},{gates,eligible:false},{gates,eligible:null}])assert.doesNotMatch(direct(q,extra),/assistant=ella/)
+  assert.match(direct(q,{gates,eligible:true}),/assistant=ella/)
+  assert.equal(compose(['design'],{...context,gates,eligible:true,question:'כמה עולה?'}),null)
+  const mixed=direct('הקישור לשטיח שבור ומה יתאים במקום?',{gates,eligible:true})
+  assert.match(mixed,/קישור[\s\S]*Ella/)
+  assert.equal(mixed.match(/\]\(/g).length,1)
+  assert.ok(mixed.endsWith(EMAIL_CTA))
+})
+test('prelaunch 01: direct service access with no automated action',()=>{
+  for(const q of ['אני רוצה לבטל עכשיו','שילמתי ואין חבילה','השאלון לא מתקדם, כבר ניסיתי לרענן','קיבלתי חיוב פעמיים','יש לי תקלה טכנית באתר'])assert.ok(direct(q).endsWith(EMAIL_CTA),q)
+  assert.match(direct('כמה זמן יש לי לממש והאם מפעם לפעם?'),/שנתיים[\s\S]*בנפרד/)
+})
+test('prelaunch 01: verify every field and retry once without leaking a rejected candidate',async()=>{
+  const verdict={direct:true,safe:true,available:true,grounded:true,action:true}
+  const queue=[{ids:['B001']},{...verdict,direct:false},{ids:['B032']},verdict]
+  const response=data=>({json:{candidates:[{content:{parts:[{text:JSON.stringify(data)}]}}]}})
+  const messages=[{role:'user',text:'מה העלות הרגילה?'}]
+  const ok=await guarded(messages,context,async()=>response(queue.shift()))
+  assert.equal(queue.length,0)
+  assert.match(ok.reply,/517 ₪/)
+  let count=0
+  const blocked=await guarded(messages,context,async()=>{count++;return response({ids:['B032'],text:'https://example.org 123 ₪'})})
+  assert.equal(count,2)
+  assert.doesNotMatch(blocked.reply,/example|₪/)
+  assert.ok(blocked.reply.endsWith(EMAIL_CTA))
+})

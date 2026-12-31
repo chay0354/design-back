@@ -9,13 +9,15 @@ export const TOPICS = {
   styling: ['design','כיצד לשלב את פריטי החבילה בריהוט הקיים?','TEXTILE-01'],
   lighting: ['design','כיצד לשלב תאורה לפי מידע מאומת?','LIGHT-01'],
   design_other: ['design','נדרש בירור של כלל סטיילינג מקצועי.',null],
+  assistant_validation: ['qa','נדרש בירור של כשל בבקרת תשובת שירות.',null],
+  service_price: ['service','נדרש אימות של מחיר חבילה ממקור המערכת.',null],
   service_policy: ['service','נדרש אימות של מענה שירות במאגר B/T.',null],
   service_technical: ['service','נדרש מענה טכני משותף במאגר B/T.',null],
   product_data: ['catalog','נדרש אימות פרטי דגם, וריאציה, מחיר או קישור במקור הקטלוג.',null],
   render_quality: ['qa','נדרשת בדיקת איכות הדמיה, נאמנות או מגבלה תפעולית.',null],
   safety_review: ['safety','נדרש אימות מקצועי נוסף של כלל בטיחות.',null],
 }
-const reasons = { design:['NO_APPROVED_GUIDANCE','CONFLICTING_GUIDANCE'], service:['NO_APPROVED_GUIDANCE','OUTDATED_SERVICE'], catalog:['UNVERIFIED_PRODUCT_DATA'], qa:['RENDER_QA_FAILURE'], safety:['CONFLICTING_GUIDANCE','NO_APPROVED_GUIDANCE'] }
+const reasons = { design:['NO_APPROVED_GUIDANCE','CONFLICTING_GUIDANCE'], service:['NO_APPROVED_GUIDANCE','OUTDATED_SERVICE'], catalog:['UNVERIFIED_PRODUCT_DATA'], qa:['RENDER_QA_FAILURE','ANSWER_VALIDATION_FAILURE'], safety:['CONFLICTING_GUIDANCE','NO_APPROVED_GUIDANCE'] }
 export const GAP_PROMPT = `gap: null כברירת מחדל. רק פער ידע אמיתי אחרי תשובה שימושית, לא חוסר מידה, לא שאלה מחוץ לתחום, אי זכאות, בקשה חסומה או סירוב בטיחות כשלעצמו. החזירי אובייקט פנימי בלבד: {"intent":"design|service|mixed|catalog|safety","topic_key":"${Object.keys(TOPICS).join('|')}","reason_code":"${[...new Set(Object.values(reasons).flat())].join('|')}"}. בלי טקסט חופשי, מזהים או פרטים אישיים. אם מקור מאושר נותן תשובה מספקת, null. אין להבטיח שדווח פער.`
 export const GAP_STATUSES = ['new','triaged','linked_to_existing','draft_new_or_update','routed_to_owner','QA_pending','resolved','dismissed']
 const owners = {design:'הגר',safety:'הגר / אימות בטיחות',service:'מאגר B/T',catalog:'Builder',qa:'חי / QA'}
@@ -73,7 +75,7 @@ export const fallbackPrompt = 'Include fallback in the JSON: null for a direct a
 const rejectionTypes=['frame','copied the package room','sameRoom','openingsKept','furnitureOk','photoreal','onlyRequestedChanges','bedsOk','productFidelity','wallOk','noObviousRisk','physicalPlausibility','invalidQA','provider','reference','manifest','preflight']
 function increment(counts,key){counts[key]=(counts[key]||0)+1}
 
-export function observe(state, {event,version,gap,fallback,rejected,publications=[]}, at=new Date().toISOString()) {
+export function observe(state, {event,version,gap,fallback,rejected,publications=[],publicAssistant=false}, at=new Date().toISOString()) {
   // Bounded retry window. Random per-action UUIDs only, never a customer or conversation key.
   const token=typeof event==='string' && /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/i.test(event)
     ? fingerprint([rejected?'render':'chat',event.toLowerCase()]) : null
@@ -95,7 +97,7 @@ export function observe(state, {event,version,gap,fallback,rejected,publications
   }
   if(gap && ['catalog','service'].includes(gap.category))increment(row.errors,gap.reason_code)
   const tracking={...state.tracking}
-  if(!rejected){
+  if(!rejected && !publicAssistant){
     for(const [topic,track] of Object.entries(tracking)){
       const publication=publications.find(r=>r.id===track.id)
       const active=publication?.publishedAt && publication.runtimeQA?.pass && publication.runtimeQA.sourceUsed

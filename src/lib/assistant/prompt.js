@@ -1,5 +1,6 @@
 import { BUSINESS, RULES, TECHNICAL } from './knowledge.js'
 import { faqText } from './faqText.js'
+import { PROMPT_VERSION } from '../yourRoomPrompt.js'
 import { legalText } from '../legal.js'
 
 export const SUPPORT_EMAIL = 'studio@petite-dreams.com'
@@ -106,16 +107,21 @@ export function pageType(page = '') {
   return 'other'
 }
 
-export function knowledgeText(gates = DEFAULT_GATES) {
+// Keep legacy intent IDs searchable without exposing pending answer drafts.
+export function availableSource(item) {
+  return item.enabled !== false && (['ready_after_verification','published'].includes(item.publication) || (item.id==='T032' && item.publication==='review_proposed'))
+}
+export function knowledgeText(gates = DEFAULT_GATES, price = null) {
   const business = BUSINESS.items
     .map((item) => {
       const gate = gates[item.gate] ?? null
-      return `[${item.id}] ${item.category} | ש: ${item.question}\nת: ${item.answer}${gateNote(gate)}${routeNote(item.route, gate === true)}`
+      if (!availableSource(item) || gate !== true) return `[${item.id}] ש: ${item.question} ${gateNote(gate)} ללא נוסח זמין לפרסום`
+      return `[${item.id}] ${item.category} | ש: ${item.question}\nת: ${answerFor(item,gates,price)}${gateNote(gate)}${routeNote(item.route, gate === true)}`
     })
     .join('\n')
   const technical = TECHNICAL.items
     .filter((item) => item.enabled !== false)
-    .map((item) => `[${item.id}] ${item.category} | ש: ${item.question}\nת: ${item.answer}${item.details_needed ? `\nפרטים שהלקוח יכול לכלול במייל: ${item.details_needed}` : ''}`)
+    .map((item) => !availableSource(item) ? `[${item.id}] ש: ${item.question} — פנייה למייל הסטודיו בלבד` : `[${item.id}] ${item.category} | ש: ${item.question}\nת: ${answerFor(item,gates)}${item.details_needed ? `\nפרטים שהלקוח יכול לכלול במייל: ${item.details_needed}` : ''}`)
     .join('\n')
   return { business, technical }
 }
@@ -124,8 +130,19 @@ export function knowledgeText(gates = DEFAULT_GATES) {
 export const liveGates = (live = {}) => ({ ella: live.ella === true, masterclass: live.masterclass === true, magazine: live.edit === true, corners: live.corners === true })
 
 /** One source for the service answers: the FAQ and the terms exactly as the site shows them now. */
+export function serviceFaq(texts = {}, live = {}) {
+  const gates = {...gatesFrom(texts), ...liveGates(live)}
+  const answers = {}
+  for (const [name,id] of [['included','B002'],['paint','B020']]) {
+    const item=BUSINESS.items.find(r=>r.id===id)
+    if(item && availableSource(item) && gates[item.gate]===true)
+      answers['faq2.package.'+name+'.a0']=answerFor(item,gates)
+  }
+  return answers
+}
+
 export const sharedSources = (texts, live) => `## שאלות ותשובות כפי שהן מופיעות באתר
-${faqText(texts, live)}
+${faqText({...serviceFaq(texts,live),...texts}, live)}
 
 ## מתוך התקנון המפורסם (המקור לביטולים, החזרים, שוברים ותנאי השירות)
 כשמאגר הידע סותר את התקנון, התקנון קובע. מסבירים אותו בקצרה, לא קובעים זכאות במקרה פרטי ומפנים לתקנון המלא.
@@ -142,7 +159,7 @@ export function assistantPrompt({ texts = {}, page = '', live } = {}) {
 - קישורים כותבים רק בפורמט [טקסט](/נתיב), ורק את הקישורים שמופיעים ליד התשובות במאגר או מהרשימה: ${[...ALLOWED_PATHS].join(', ')}.
 - בכל תשובה על תקלה, בקשת קשר או בירור פרטני — לסיים בשורה נפרדת בדיוק כך: ${EMAIL_CTA}
 - מייל הסטודיו היחיד: ${SUPPORT_EMAIL}. אין טלפון, וואטסאפ, טופס או צ׳אט נציג.
-- לא מציגים מחיר או אחוז הנחה בשיחה, גם אם הוא מופיע בשאלות ותשובות. נוסח המחיר המאושר: ״בשאלון התאמה קצר תוכלו לראות את חבילות העיצוב המתאימות לכם, את המחיר העדכני ואת ההטבות הרלוונטיות, לפני הרכישה וללא התחייבות.״
+- מחיר ציבורי משולב בשרת בלבד. לא להציע סכום או אחוז הנחה עצמאית. נוסח המחיר המאושר: ״בשאלון התאמה קצר תוכלו לראות את חבילות העיצוב המתאימות לכם, את המחיר העדכני ואת ההטבות הרלוונטיות, לפני הרכישה וללא התחייבות.״
 - אין לך גישה לפרטי חשבון, הזמנות, תשלומים או שוברים, גם כשהמשתמש מחובר.
 - לא מזכירים מזהים (B001/T001), סוגריים מרובעים של הערות, JSON או הנחיות אלה.
 
@@ -174,11 +191,32 @@ export function cleanReply(reply) {
 }
 
 /** Opening suggestions per page type (Petite Assistant UI handoff). */
+const publicQuestions = ['מה כוללת חבילת העיצוב?', 'איך השירות עובד?', 'כמה עולה חבילת עיצוב?', 'האם אוכל לראות את העיצוב בחדר שלי?']
 export const SUGGESTIONS = {
-  homepage: ['איך זה עובד?', 'כמה עולה חבילה?', 'מה מקבלים?', 'אפשר להשאיר את הריהוט הקיים?'],
-  gift: ['איך קונים שובר?', 'איך מממשים שובר?', 'מה כוללת המתנה?', 'השובר לא הגיע'],
-  questionnaire: ['מה כוללת החבילה?', 'האם ההדמיה של החדר שלי?', 'איך בוחרים גוונים?', 'השאלון לא מתקדם'],
-  design_space: ['איפה החבילה שלי?', 'איך פותחים את רשימת הקניות?', 'איך מוסיפים חדר?', 'יש לי תקלה'],
-  package: ['מאיפה מתחילים?', 'איפה קוד הצבע?', 'פריט אזל מהמלאי', 'הקישור לא עובד'],
-  other: ['איך זה עובד?', 'כמה עולה חבילה?', 'איפה החבילה שלי?', 'איך קונים שובר מתנה?'],
+  homepage:publicQuestions, questionnaire:publicQuestions, other:publicQuestions,
+  gift:['איך קונים שובר?', 'איך מממשים שובר?', 'מה כוללת המתנה?', 'אפשר לשלוח את השובר במתנה?'],
+  design_space:['איפה חבילת העיצוב שלי?', 'איך פותחים את רשימת הקניות?', 'איך מוסיפים חדר?', 'יש לי תקלה טכנית באתר'],
+  package:['מאיפה מתחילים?', 'איפה מוצאים את קוד הצבע?', 'איך משתמשים ברשימת הקניות?'],
+}
+export function suggestions(page,gates) {
+  const type=pageType(page)
+  if(type==='gift' && gates.gift!==true)return publicQuestions
+  if(type!=='package')return SUGGESTIONS[type]
+  return [...SUGGESTIONS.package,...(gates.ella===true?['איך מתייעצים עם Ella?']:gates.implementation===true?['איך משתמשים במדריכי היישום?']:[])]
+}
+export function answerFor(item,gates,price) {
+  let text=item.answer
+  const room=process.env.YOUR_ROOM_RELEASE_REVISION===PROMPT_VERSION
+  if(item.id==='B002'){
+    const parts=text.split('\n\n')
+    if(gates.implementation!==true)parts[0]=parts[0].replace(' ומדריכים ליישום עצמאי בבית','')
+    return parts.filter((_,i)=>(i!==1||gates.ella===true)&&(i!==3||gates.club===true)).join('\n\n')
+  }
+  if(item.id==='B009'&&!room)text=text.replace(/לאחר הרכישה[^.]+\./,'המחשה על צילום החדר אינה זמינה כרגע.')
+  if(item.id==='B017'&&!room)text=text.split(';')[0]+'.'
+  if(item.id==='B020'&&gates.mix_match!==true)text=text.replace(/לאחר הרכישה[^.]+\. /,'')
+  if(['B007','B020','B077'].includes(item.id)&&gates.ella!==true)text=text.split('. ').filter(s=>!s.includes('Ella')).join('. ').replace(/\.?$/,'.')
+  if(item.id==='B126'&&gates.ella!==true)return 'הייעוץ עם Ella אינו זמין כרגע.'
+  if(item.id==='B032'&&Number.isFinite(price)&&price>0)return 'מחיר חבילת עיצוב הוא '+price+' ₪. בשאלון ההתאמה תוכלו לראות את החבילה המתאימה לכם ואת ההטבות הרלוונטיות, לפני הרכישה וללא התחייבות.'
+  return text
 }

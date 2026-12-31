@@ -7,7 +7,7 @@ import { getSetting, mutateSetting } from '../lib/settings.js'
 import { ageToday, kidsOf } from '../lib/family.js'
 import { rateLimiter } from '../lib/rateLimit.js'
 import { answerRecordScenario, answerScenario, SCENARIOS, TEST_ROOM } from '../lib/ella/qa.js'
-import { siteTexts } from './help.js'
+import { siteTexts, publicPrice } from './help.js'
 import { liveFeatures } from '../lib/liveFeatures.js'
 import { observe, report, syntheticResult, suiteKey, versionKey, gapsView, normalizeGap, updateGap } from '../lib/ella/improvement.js'
 import { buildManifest, mixGroups, cleanChoices, readRoom } from '../lib/yourRoom.js'
@@ -91,7 +91,7 @@ router.post('/chat', requireUser, route(async (req, res) => {
     live.choiceRevision=mix.revision
   }
   if (Object.hasOwn(SCREENS, String(req.body?.screen))) live.screen = SCREENS[req.body.screen]
-  const [texts, features] = await Promise.all([siteTexts(), liveFeatures()])
+  const [texts, features, price] = await Promise.all([siteTexts(), liveFeatures(), publicPrice()])
   const { corners } = features
   const contents = messages.map((m) => ({ role: m.role, parts: [{ text: m.text }] }))
   // The photo goes with this one question only; it is not stored anywhere.
@@ -99,7 +99,7 @@ router.post('/chat', requireUser, route(async (req, res) => {
   const { json } = await generateWithFallback(
     'advice',
     {
-      systemInstruction: { parts: [{ text: ellaPrompt({ state: current, item: room, live, preview, texts, can: { ...features, ...gates(current, preview) } }) }] },
+      systemInstruction: { parts: [{ text: ellaPrompt({ price, state: current, item: room, live, preview, texts, can: { ...features, ...gates(current, preview) } }) }] },
       contents,
       generationConfig: { temperature: 0.3, responseMimeType: 'application/json' },
     },

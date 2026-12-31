@@ -55,7 +55,7 @@ function cleanRoom(room, index) {
     designGender: GENDERS.has(room.designGender) ? room.designGender : '',
     ageChoice: room.ageChoice && typeof room.ageChoice === 'object' ? room.ageChoice : null,
     ageGroup: AGE_GROUPS.has(room.ageGroup) ? room.ageGroup : '',
-    ageTrack: room.ageTrack === 'cross-age' ? 'cross-age' : 'child',
+    ageTrack: room.ageTrack === 'cross-age' ? 'cross-age' : room.ageTrack === 'shared' ? 'shared' : 'child',
     packageId: requireString(room.packageId, 'packageId', { max: 200 }),
     packageName: requireString(room.packageName, 'packageName', { max: 300, optional: true }),
     theme: requireString(room.theme, 'theme', { max: 120, optional: true }),

@@ -23,3 +23,14 @@ test('AD-05: bicycle parts and nail tools are dropped, rattan ceiling lamps firs
 test('AD-05: no relevant result → empty, never padding with unrelated products', () => {
   assert.deepEqual(rankResults([{ title: 'Car Phone Holder' }], 'שטיח יוטה עגול'), [])
 })
+
+test('08-20: Hebrew rattan lamp search keeps lamps and drops rattan rolls', () => {
+  const results = [
+    { title: 'Natural Rattan Cane Webbing Roll 1 Meter', purchases: '9000' },
+    { title: 'Rattan Rope Cord Strip for Chair Repair', purchases: '4000' },
+    { title: 'Kids Rattan Pendant Lamp Nursery Ceiling Light', purchases: '80' },
+    { title: 'Boho Wicker Lampshade', purchases: '40' },
+  ]
+  const ranked = rankResults(results, 'מנורה ראטן').map((p) => p.title)
+  assert.deepEqual(ranked, ['Kids Rattan Pendant Lamp Nursery Ceiling Light', 'Boho Wicker Lampshade'])
+})

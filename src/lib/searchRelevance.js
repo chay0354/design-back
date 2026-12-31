@@ -44,6 +44,8 @@ const VOCAB = [
 const ENGLISH_NOUNS = VOCAB.filter((v) => v.noun).flatMap((v) => v.en)
 // Off-topic product families that best-seller sorting brings in; dropped unless the query asks for them.
 const OFF_TOPIC = /\b(bicycle|bike|cycling|motorcycle|car|auto|nail|manicure|eyelash|phone|iphone|case|cable|charger|fishing|tattoo|wig|hair extension|dog|cat|aquarium|tool kit|drill bit)\b/i
+const LAMP_NOUN = /\b(lamp|lamps|light|lights|lighting|pendant|lampshade|lampshades|chandelier|sconce)\b/i
+const RAW_RATTAN = /\b(rattan|wicker)\b.*\b(roll|rolls|coil|webbing|cane|reed|rope|cord|strip|strips|sheet)\b|\b(roll|rolls|coil|webbing|cane|reed|rope|cord)\b.*\b(rattan|wicker)\b/i
 
 /** A Hebrew (or mixed) design query → English keywords + the nouns a result must carry. */
 export function translateQuery(query) {
@@ -80,8 +82,10 @@ export function rankResults(products, query) {
       const title = String(p.title || '').toLowerCase()
       const has = (w) => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i').test(title)
       const nounOk = nouns.every((group) => group.some(has))
+      const asksLamp = nouns.some((group) => group.some((w) => /^(lamp|light|pendant|lampshade|chandelier)$/.test(w)))
+      const rawMaterial = asksLamp && RAW_RATTAN.test(title) && !LAMP_NOUN.test(title)
       const score = terms.filter(has).length
-      return { p, nounOk, score, off: !asksOffTopic && OFF_TOPIC.test(title) }
+      return { p, nounOk: nounOk && !rawMaterial, score, off: !asksOffTopic && OFF_TOPIC.test(title) }
     })
     .filter((x) => x.nounOk && !x.off && (terms.length === 0 || x.score > 0))
   scored.sort((a, b) => b.score - a.score || (Number(b.p.purchases) || 0) - (Number(a.p.purchases) || 0))

@@ -16,6 +16,7 @@ export const VOUCHER_ERRORS = {
   cancelled: 'השובר בוטל',
   used: 'השובר כבר מומש במלואו',
   expired: 'תוקף השובר הסתיים',
+  personal: 'השובר הזה אישי, ואפשר לממש אותו רק בחשבון עם המייל שאליו הוא נשלח',
 }
 
 /** Paid uses only — cancelled and refunded orders give the use back. */
@@ -64,13 +65,15 @@ export function voucherProblem(voucher, now = new Date()) {
   return expiry && expiry < now ? 'expired' : null
 }
 
-export async function lookupVoucher(rawCode) {
+/** `email`: the signed-in account. A personal studio gift opens only for the address it was given to. */
+export async function lookupVoucher(rawCode, { email = '' } = {}) {
   const code = normalizeCode(rawCode)
   if (!code) return { error: 'not_found' }
   const voucher = unwrap(await getAdmin().from('gift_vouchers').select('*').eq('code', code).maybeSingle())
   if (!voucher) return { error: 'not_found' }
   const error = voucherProblem(voucher)
   if (error) return { error, voucher }
+  if (voucher.bound_email && voucher.bound_email !== String(email).toLowerCase()) return { error: 'personal' }
   return { voucher, remaining: voucher.packages_count - voucher.packages_redeemed }
 }
 

@@ -625,6 +625,8 @@ router.get(
         ...buyerView(v),
         source: isStudioGift(v) ? 'studio' : 'purchase',
         internalNote: v.internal_note || '',
+        boundEmail: v.bound_email || '',
+        issuedBy: v.issued_by || '',
         buyerName: v.buyer_name,
         buyerEmail: v.buyer_email,
         pricePaid: Number(v.price_paid),
@@ -654,10 +656,17 @@ router.post(
       validUntil = /^\d{4}-\d{2}-\d{2}$/.test(body.validUntil) ? new Date(`${body.validUntil}T20:59:59.000Z`) : new Date(NaN)
       if (Number.isNaN(validUntil.getTime()) || validUntil < new Date()) throw new HttpError(400, 'תאריך התוקף חייב להיות עתידי')
     }
+    // Personal: only the account with this email can redeem it. Otherwise whoever holds the code can.
+    const personal = body.personal === true
+    if (personal && !recipientEmail) throw new HttpError(400, 'למתנה אישית צריך את כתובת המייל של מקבל/ת המתנה')
+    // The address can also only bind the gift, when the studio prefers to pass the link on by itself.
+    const sendNow = Boolean(recipientEmail) && body.sendEmail !== false
     const voucher = await issueStudioGift({
+      boundEmail: personal ? recipientEmail : '',
+      issuedBy: req.user.name || req.user.email,
       packagesCount,
       recipientNames: requireString(body.recipientNames, 'recipientNames', { max: 200 }),
-      recipientEmail,
+      recipientEmail: sendNow ? recipientEmail : '',
       personalMessage: requireString(body.personalMessage, 'personalMessage', { max: 600, optional: true }),
       internalNote: requireString(body.internalNote, 'internalNote', { max: 600, optional: true }),
       validUntil: validUntil?.toISOString() ?? null,
@@ -669,7 +678,7 @@ router.post(
     } catch (err) {
       console.error('[vouchers] studio gift email failed', err)
     }
-    res.status(201).json({ voucher: { ...buyerView(voucher), source: 'studio' }, emailed: Boolean(recipientEmail && delivery.emailed) })
+    res.status(201).json({ voucher: { ...buyerView(voucher), source: 'studio' }, emailed: Boolean(sendNow && delivery.emailed) })
   }),
 )
 
@@ -704,6 +713,7 @@ router.post(
   route(async (req, res) => {
     const db = getAdmin()
     const voucher = unwrap(await db.from('gift_vouchers').select('*').eq('id', req.params.id).single())
+    if (voucher.status === 'cancelled') return res.json({ ok: true })
     unwrap(
       await db
         .from('gift_vouchers')
@@ -718,6 +728,8 @@ router.post(
           .eq('purchased_voucher_id', voucher.id),
       )
     }
+    // Packages already opened stay with their families; only what is left is closed.
+    await logChange(req, { entityId: `voucher:${voucher.id}`, action: 'voucher_cancelled', summary: `שובר בוטל: ${voucher.recipient_names}, נסגרו ${voucher.packages_count - voucher.packages_redeemed} מתוך ${voucher.packages_count} חבילות` })
     res.json({ ok: true })
   }),
 )

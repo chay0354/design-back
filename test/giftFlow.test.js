@@ -85,10 +85,10 @@ async function start(t) {
   const http = app.listen(0, '127.0.0.1')
   await new Promise((r) => http.once('listening', r))
   t.after(() => { http.closeAllConnections(); http.close() })
-  const call = async (path, { user, body } = {}) => {
+  const call = async (path, { user, body, ip } = {}) => {
     const res = await db.real(`http://127.0.0.1:${http.address().port}${path}`, {
       method: body ? 'POST' : 'GET',
-      headers: { 'content-type': 'application/json', ...(user && { authorization: `Bearer ${user}` }) },
+      headers: { 'content-type': 'application/json', ...(ip && { 'x-real-ip': ip }), ...(user && { authorization: `Bearer ${user}` }) },
       body: body && JSON.stringify(body),
     })
     const type = res.headers.get('content-type') || ''
@@ -174,8 +174,9 @@ test('three packages: redeemed one at a time, the balance is kept, full only at 
     assert.equal(r.data.order.total, 0)
     assert.equal(rows('gift_vouchers')[0].status, status)
     const open = (await call(`/api/vouchers/${voucher.code}`)).data
-    assert.equal(open.packagesRemaining, left)
-    assert.equal(open.validUntil, voucher.validUntil)
+    // Used up: only that, without names or a balance.
+    if (left) assert.deepEqual([open.packagesRemaining, open.packagesCount, open.validUntil], [left, 3, voucher.validUntil])
+    else assert.deepEqual(open, { valid: false, reason: 'used', code: voucher.code })
     const mine = (await call('/api/vouchers/mine', { user: 'redeemer' })).data.vouchers
     assert.deepEqual(mine.map((v) => v.packagesRemaining), left ? [left] : [])
     assert.deepEqual((await call('/api/vouchers/mine', { user: 'other' })).data.vouchers, [])
@@ -186,7 +187,11 @@ test('three packages: redeemed one at a time, the balance is kept, full only at 
 test('a voucher with fewer packages than rooms: only the difference is paid', async (t) => {
   const { buy, order, rows } = await start(t)
   const { voucher } = await buy(1, 'self')
-  const r = await order(voucher.code, 2)
+  // Never charged beyond the gift without the customer approving the exact sum.
+  assert.equal((await order(voucher.code, 2)).status, 409)
+  assert.equal((await order(voucher.code, 2, 'redeemer', { acceptedTotal: 0 })).status, 409)
+  assert.equal(rows('gift_vouchers')[0].packages_redeemed, 0)
+  const r = await order(voucher.code, 2, 'redeemer', { acceptedTotal: 459 })
   assert.equal(r.status, 201)
   assert.equal(r.data.order.total, 459)
   assert.equal(rows('gift_vouchers')[0].status, 'redeemed')
@@ -242,7 +247,7 @@ test('studio gift: free packages, one code, redeemed in parts without a charge, 
     const r = await order(code, 1, user)
     assert.equal(r.status, 201, JSON.stringify(r.data))
     assert.equal(r.data.order.total, 0)
-    assert.equal(rows('orders').at(-1).payment_provider, 'none')
+    assert.equal(rows('orders').at(-1).payment_provider, 'studio_gift')
   }
   assert.equal((await order(code, 1, 'third')).status, 409, 'no third redemption')
   const [row] = (await call('/api/admin/vouchers', { user: 'admin' })).data.vouchers
@@ -253,6 +258,56 @@ test('studio gift: free packages, one code, redeemed in parts without a charge, 
   assert.equal(mails.length, 0)
   await call(`/api/admin/vouchers/${second.id}/cancel`, { user: 'admin', body: {} })
   assert.equal((await order(second.code, 1, 'third')).status, 409)
+})
+
+test('personal studio gift: only the account with that email, checked on the server, with the issuer on record', async (t) => {
+  const { call, order, rows, mails } = await start(t)
+  const gift = (body) => call('/api/admin/vouchers/studio-gift', { user: 'admin', body: { packagesCount: 1, recipientNames: 'נועה', ...body } })
+  assert.equal((await gift({ personal: true })).status, 400, 'personal needs an address')
+  const { data } = await gift({ personal: true, recipientEmail: 'Redeemer@x.test', sendEmail: false })
+  assert.equal(mails.length, 0, 'the studio passes it on by itself')
+  const { code } = data.voucher
+  assert.deepEqual([rows('gift_vouchers')[0].bound_email, rows('gift_vouchers')[0].issued_by], ['redeemer@x.test', 'admin@x.test'])
+  assert.ok(!JSON.stringify((await call(`/api/vouchers/${code}`)).data).includes('redeemer@'), 'the address is never shown')
+  const quote = (user) => call('/api/checkout/quote', { user, body: { roomCount: 1, voucherCode: code } })
+  assert.equal((await quote('other')).data.voucherError.code, 'personal')
+  assert.equal((await quote()).data.voucherError.code, 'personal')
+  assert.equal((await order(code, 1, 'other')).status, 409)
+  assert.equal(rows('gift_vouchers')[0].packages_redeemed, 0)
+  const mine = (await quote('redeemer')).data
+  assert.deepEqual([mine.total, mine.voucher.studio], [0, true])
+  assert.equal((await order(code, 1)).status, 201)
+  assert.match(mails.at(-1).html, /מתנה מטעם הסטודיו/)
+})
+
+test('one press is one purchase: a repeated send returns the same voucher and the same order', async (t) => {
+  const { call, order, rows, mails } = await start(t)
+  const requestId = crypto.randomUUID()
+  const buy = (extra) => call('/api/vouchers', { body: { requestId, packagesCount: 3, deliveryMethod: 'self', buyerEmail: BUYER, recipientNames: 'נועה', giverName: 'הגר', acceptedTerms: true, acceptedConsents: ['a', 'b'], ...extra } })
+  const first = (await buy()).data
+  const sent = mails.length
+  const again = (await buy()).data
+  assert.deepEqual([again.voucher.code, again.orderNumber], [first.voucher.code, first.orderNumber])
+  assert.deepEqual([rows('gift_vouchers').length, rows('orders').length, mails.length], [1, 1, sent])
+  assert.equal((await buy({ buyerEmail: 'else@x.test' })).status, 409, 'someone else cannot read it with the same id')
+
+  const id = crypto.randomUUID()
+  const one = await order(first.voucher.code, 1, 'redeemer', { requestId: id })
+  const two = await order(first.voucher.code, 1, 'redeemer', { requestId: id })
+  assert.deepEqual([one.status, two.status], [201, 200])
+  assert.deepEqual(two.data, one.data)
+  assert.equal(rows('gift_vouchers')[0].packages_redeemed, 1)
+  assert.equal((await order(first.voucher.code, 1, 'other', { requestId: id })).status, 409)
+})
+
+test('guessing codes is stopped, only for whoever guesses', async (t) => {
+  const { call, buy } = await start(t)
+  const { voucher } = await buy(1, 'self')
+  let last
+  for (let i = 0; i < 17; i += 1) last = await call(`/api/vouchers/PD-NOPE${2000 + i}`, { ip: '9.9.9.9' })
+  assert.equal(last.status, 429)
+  assert.equal((await call(`/api/vouchers/${voucher.code}`, { ip: '9.9.9.9' })).status, 429)
+  assert.equal((await call(`/api/vouchers/${voucher.code}`, { ip: '8.8.8.8' })).data.valid, true)
 })
 
 test('Petite Friends: 5% for a first purchase, then 15% once for the member, never on top of another discount', async (t) => {

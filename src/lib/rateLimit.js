@@ -9,3 +9,6 @@ export function rateLimiter(max, windowMs) {
     return recent.length > max
   }
 }
+
+/** The visitor's address. Behind Vercel req.ip is the proxy, the same for everyone; x-real-ip is set by the platform. */
+export const clientIp = (req) => String(req.headers['x-real-ip'] || req.ip || 'anon')

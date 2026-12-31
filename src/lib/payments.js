@@ -8,7 +8,7 @@ import { HttpError } from './http.js'
  *
  * PAYMENT_PROVIDER=demo (default) approves every charge.
  */
-export async function charge({ amount, description, customerEmail }) {
+export async function charge({ amount, description, customerEmail, idempotencyKey }) {
   const provider = (process.env.PAYMENT_PROVIDER || 'demo').toLowerCase()
 
   if (amount <= 0) {
@@ -22,6 +22,6 @@ export async function charge({ amount, description, customerEmail }) {
   throw new HttpError(
     501,
     `Payment provider "${provider}" is not connected yet`,
-    { amount, description, customerEmail },
+    { amount, description, customerEmail, idempotencyKey },
   )
 }

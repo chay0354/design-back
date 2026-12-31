@@ -113,8 +113,14 @@ export function voucherRedeemUrl(code) {
   return `${siteUrl()}/gift/redeem/${encodeURIComponent(code)}`
 }
 
+/** Where the QR on the voucher leads: the home page with the gift kept, not the voucher the person is already holding. */
+export function voucherStartUrl(code) {
+  return `${siteUrl()}/gift/start/${encodeURIComponent(code)}`
+}
+
 export function voucherQrUrl(code) {
-  return `${publicApiUrl()}/vouchers/${encodeURIComponent(code)}/qr.png`
+  // The version keeps pictures cached before the QR led to the home page from being shown.
+  return `${publicApiUrl()}/vouchers/${encodeURIComponent(code)}/qr.png?v=2`
 }
 
 export function packagesPhrase(count) {
@@ -302,7 +308,7 @@ const DISCOUNT_LABELS = {
 const shekel = (n) => `${Number(n || 0).toLocaleString('he-IL', { maximumFractionDigits: 2 })} ₪`
 
 /** QA-04: the payment summary in the confirmation (list price, each discount as computed on the server, total). */
-export function orderSummaryHtml(order, lines = []) {
+export function orderSummaryHtml(order, lines = [], { studioGift = false } = {}) {
   if (!order || order.total == null) return ''
   const byType = {}
   for (const line of lines) if (line.discountType && line.discountAmount > 0) byType[line.discountType] = (byType[line.discountType] || 0) + line.discountAmount
@@ -310,13 +316,13 @@ export function orderSummaryHtml(order, lines = []) {
     `<tr><td style="padding:4px 0;text-align:right;font-size:14px;color:${strong ? INK : BODY};${strong ? 'font-weight:600;' : ''}">${escapeHtml(label)}</td><td dir="ltr" style="padding:4px 0;text-align:left;font-size:14px;color:${strong ? INK : BODY};${strong ? 'font-weight:600;' : ''}">${escapeHtml(value)}</td></tr>`
   const rows = [
     order.subtotal != null ? tr('מחיר מחירון', shekel(order.subtotal)) : '',
-    ...Object.entries(byType).map(([type, amount]) => tr(DISCOUNT_LABELS[type] || 'הנחה', `-${shekel(amount)}`)),
+    ...Object.entries(byType).map(([type, amount]) => tr(type === 'voucher' && studioGift ? 'מתנה מטעם הסטודיו' : DISCOUNT_LABELS[type] || 'הנחה', `-${shekel(amount)}`)),
     tr('סה״כ שולם', shekel(order.total), true),
   ].join('')
   return row(`<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:340px;margin:0 auto;border-top:1px solid #DAD4CB;border-bottom:1px solid #DAD4CB;" data-order-summary>${rows}</table>`, 'padding:8px 0 20px;')
 }
 
-export function orderConfirmationEmail({ order, items, lines: quoteLines = [], contacts = { email: 'studio@petite-dreams.com', instagram: '', facebook: '' } }) {
+export function orderConfirmationEmail({ order, items, lines: quoteLines = [], studioGift = false, contacts = { email: 'studio@petite-dreams.com', instagram: '', facebook: '' } }) {
   const many = items.length > 1
   const support = mailtoLink(contacts.email, `פנייה לתמיכה טכנית | הזמנה מס׳ ${orderRef(order.order_number)}`)
   const inner = [
@@ -330,7 +336,7 @@ export function orderConfirmationEmail({ order, items, lines: quoteLines = [], c
         : 'חבילת העיצוב שלכם מוכנה ומחכה לכם באזור האישי. עכשיו אפשר להפוך את ההשראה לחדר אמיתי, שהוא כולו שלכם.'
     }</p>`, 'padding:0 0 24px;'),
     ...items.map((item) => packageCard(item, order.order_number)),
-    orderSummaryHtml(order, quoteLines),
+    orderSummaryHtml(order, quoteLines, { studioGift }),
     row(brandButton(`${siteUrl()}/account`, 'כניסה לאזור האישי ←'), 'padding:0;'),
     row(`<p style="margin:0;font-size:13px;color:${MUTED};">${many ? 'חבילות העיצוב שלכם זמינות' : 'חבילת העיצוב שלכם זמינה'} עבורכם ללא הגבלת זמן.</p>`, 'padding:12px 0 0;'),
     infoStrip(),
@@ -426,7 +432,7 @@ export function voucherRecipientEmail(voucher, _template, contacts = { email: 's
 <p style="font-size:17px;line-height:1.55;margin:0 0 9px;">קיבלתם מתנה מיוחדת${giver ? ` מאת<br><strong>${escapeHtml(giver)}</strong>` : ''}</p>
 </td></tr>
 <tr><td bgcolor="#E1D8CE" style="background:#E1D8CE;"><a href="${escapeHtml(url)}" style="text-decoration:none;"><img src="${asset('/assets/email/gift-voucher.jpg')}" alt="כרטיס מתנה Petite Dreams בגוון שנהב עם סרט פשתן" width="600" style="display:block;width:100%;max-width:600px;height:auto;border:0;"></a></td></tr>
-<tr><td style="padding:12px 24px 16px;">${giftElla('ליווי אישי לאורך יישום העיצוב בבית. כלולה במתנה.')}</td></tr>
+<tr><td style="padding:12px 24px 16px;">${giftElla('הכוונה דיגיטלית ליישום העיצוב בבית. כלולה במתנה.')}</td></tr>
 <tr><td class="pad" style="padding:22px 34px 25px;"><table role="presentation" cellpadding="0" cellspacing="0" width="100%"><tr><td align="center" bgcolor="${GIFT_BROWN}" style="background:${GIFT_BROWN};"><a href="${escapeHtml(url)}" style="display:block;padding:15px 12px;line-height:1.3;font-size:17px;color:#FFFFFF;text-decoration:none;font-weight:500;">לפתיחת המתנה &nbsp;←</a></td></tr></table></td></tr>
 <tr><td class="pad" style="padding:20px 34px 25px;">
 <p style="font-size:14px;line-height:1.65;margin:0 0 12px;"><strong>יש שאלות?</strong> נשמח לעזור.<br><a href="${escapeHtml(mailtoLink(contacts.email, 'שאלה לגבי שובר מתנה'))}" style="text-decoration:underline;color:${GIFT_BROWN};">יצירת קשר</a></p>
@@ -436,7 +442,7 @@ export function voucherRecipientEmail(voucher, _template, contacts = { email: 's
   return {
     subject: 'מתנה מיוחדת מחכה לכם | Petite Dreams',
     html: giftDocument({ title: 'מתנה מחכה לכם | Petite Dreams', preheader: giver ? `מחכה לכם מתנה מיוחדת מאת ${giver}.` : 'מחכה לכם מתנה מיוחדת.', background: '#EEEBE5', body }),
-    text: `מתנה קטנה, חלומות גדולים.\nאיזו הפתעה מרגשת! קיבלתם מתנה מיוחדת${giver ? ` מאת ${giver}` : ''}.\nMeet Ella, מעצבת הפנים הדיגיטלית שלכם: ליווי אישי לאורך יישום העיצוב בבית. כלולה במתנה.\n\nלפתיחת המתנה: ${url}\n\nיש שאלות? ${contacts.email}\n© Petite Dreams`,
+    text: `מתנה קטנה, חלומות גדולים.\nאיזו הפתעה מרגשת! קיבלתם מתנה מיוחדת${giver ? ` מאת ${giver}` : ''}.\nMeet Ella, מעצבת הפנים הדיגיטלית שלכם: הכוונה דיגיטלית ליישום העיצוב בבית. כלולה במתנה.\n\nלפתיחת המתנה: ${url}\n\nיש שאלות? ${contacts.email}\n© Petite Dreams`,
     replyTo: contacts.email,
   }
 }
@@ -474,7 +480,7 @@ ${validUntil ? detail('תוקף למימוש', `<span dir="ltr">${validUntil}</s
 </table>
 <p style="font-size:14.5px;line-height:1.6;margin:21px 0 10px;">${delivery}</p>
 </td></tr>
-<tr><td>${giftElla('ליווי מקבלי המתנה ביישום העיצוב בבית, כחלק מהמועדון.')}</td></tr>
+<tr><td>${giftElla('הכוונה דיגיטלית ליישום העיצוב בבית, כחלק מהמועדון.')}</td></tr>
 <tr><td class="pad" style="padding:6px 34px 26px;">
 ${cta(url, 'לצפייה בשובר המתנה', true)}
 ${cta(whatsapp, 'שיתוף בוואטסאפ', false)}
@@ -485,7 +491,7 @@ ${rule('22px 0 16px')}
   return {
     subject: `אישור רכישת שובר מתנה | הזמנה מס׳ ${orderRef(orderNumber)}`,
     html: giftDocument({ title: 'המתנה שלכם מוכנה | Petite Dreams', preheader: 'המתנה שלכם מוכנה!', background: '#EEE9E3', body }),
-    text: `המתנה שלכם מוכנה!\nמקבלי המתנה: ${voucher.recipient_names}\nהמתנה שנרכשה: ${packages}\n${validUntil ? `תוקף למימוש: ${validUntil}\n` : ''}סה״כ שולם: ${shekel(total)}\nהזמנה מס׳ ${orderRef(orderNumber)}\n\n${delivery}\nהמתנה כוללת גם Meet Ella, מעצבת הפנים הדיגיטלית שתלווה את מקבלי המתנה ביישום העיצוב בבית.\n\nלצפייה בשובר המתנה: ${url}\n\nשאלות? ${contacts.email}`,
+    text: `המתנה שלכם מוכנה!\nמקבלי המתנה: ${voucher.recipient_names}\nהמתנה שנרכשה: ${packages}\n${validUntil ? `תוקף למימוש: ${validUntil}\n` : ''}סה״כ שולם: ${shekel(total)}\nהזמנה מס׳ ${orderRef(orderNumber)}\n\n${delivery}\nהמתנה כוללת גם Meet Ella, מעצבת הפנים הדיגיטלית, עם הכוונה דיגיטלית ליישום העיצוב בבית.\n\nלצפייה בשובר המתנה: ${url}\n\nשאלות? ${contacts.email}`,
     replyTo: contacts.email,
   }
 }

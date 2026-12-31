@@ -24,6 +24,9 @@ import {
   voucherExpiry,
 } from '../lib/commerce.js'
 
+import { guardVoucherGuess, noteVoucherMiss } from './vouchers.js'
+import { clientIp } from '../lib/rateLimit.js'
+
 const router = Router()
 const MAX_ROOMS = 10
 const UUID = /^[0-9a-f-]{36}$/i
@@ -81,7 +84,7 @@ async function isReturningCustomer(userId) {
   return (count || 0) > 0
 }
 
-async function buildQuote({ roomCount, couponCode, voucherCode, upgradeIndexes = [], returningCustomer = false, userId = null }) {
+async function buildQuote({ roomCount, couponCode, voucherCode, upgradeIndexes = [], returningCustomer = false, userId = null, email = '' }) {
   const roomPrice = await getRoomPrice()
   let coupon = null
   let couponError = null
@@ -100,7 +103,7 @@ async function buildQuote({ roomCount, couponCode, voucherCode, upgradeIndexes =
   let voucherRemaining = 0
   let voucherError = null
   if (voucherCode) {
-    const result = await lookupVoucher(voucherCode)
+    const result = await lookupVoucher(voucherCode, { email })
     if (result.error) voucherError = { code: result.error, message: VOUCHER_ERRORS[result.error] }
     else {
       voucher = result.voucher
@@ -131,7 +134,7 @@ function quoteResponse({ quote, coupon, friend, couponError, voucher, voucherRem
     coupon: friend ? { code: friend.code, discountPercent: FRIEND_DISCOUNT_PERCENT, friend: true } : coupon ? publicCoupon(coupon) : null,
     couponError,
     voucher: voucher
-      ? { code: voucher.code, packagesRemaining: voucherRemaining, packagesCount: voucher.packages_count, validUntil: voucherExpiry(voucher)?.toISOString() ?? null }
+      ? { code: voucher.code, studio: voucher.source === 'studio', packagesRemaining: voucherRemaining, packagesCount: voucher.packages_count, validUntil: voucherExpiry(voucher)?.toISOString() ?? null }
       : null,
     voucherError,
   }
@@ -142,6 +145,7 @@ router.post(
   '/quote',
   optionalUser,
   route(async (req, res) => {
+    if (req.body?.voucherCode) guardVoucherGuess(clientIp(req))
     const roomCount = Math.min(MAX_ROOMS, Math.max(1, Number.parseInt(req.body?.roomCount, 10) || 1))
     const roomIds = Array.isArray(req.body?.roomIds) ? req.body.roomIds.slice(0, roomCount) : []
     const result = await buildQuote({
@@ -151,7 +155,9 @@ router.post(
       upgradeIndexes: await ownedRoomIndexes(req.user?.id, roomIds),
       returningCustomer: await isReturningCustomer(req.user?.id),
       userId: req.user?.id ?? null,
+      email: req.user?.authEmail,
     })
+    if (result.voucherError?.code === 'not_found') noteVoucherMiss(clientIp(req))
     res.json(quoteResponse(result))
   }),
 )
@@ -368,12 +374,35 @@ export function israeliMobile(value) {
   return /^05\d{8}$/.test(digits) ? digits : null
 }
 
+const orderResponse = (order, items) => ({
+  order: {
+    id: order.id,
+    orderNumber: order.order_number,
+    total: Number(order.total),
+    discountTotal: Number(order.discount_total),
+    voucherPackagesUsed: order.voucher_packages_used || 0,
+  },
+  items: items.map((item) => ({ id: item.id, roomId: item.room_id, packageId: item.package_id })),
+})
+
 router.post(
   '/orders',
   requireUser,
   route(async (req, res) => {
     const db = getAdmin()
     const user = req.user
+    // One press of the button is one order: a repeated send (double tap, retry after a lost connection) gets the order already made.
+    const orderId = UUID.test(req.body?.requestId || '') ? req.body.requestId.toLowerCase() : randomUUID()
+    const answerWithExisting = async () => {
+      const found = unwrap(await db.from('orders').select('*').eq('id', orderId).maybeSingle())
+      if (!found) return false
+      if (found.user_id !== user.id || found.kind !== 'packages') throw new HttpError(409, 'לא ניתן להשלים את ההזמנה. רעננו את העמוד ונסו שוב')
+      const saved = unwrap(await db.from('order_items').select('*').eq('order_id', orderId))
+      res.status(200).json(orderResponse(found, saved))
+      return true
+    }
+    if (await answerWithExisting()) return
+    if (req.body?.voucherCode) guardVoucherGuess(clientIp(req))
     const rawRooms = Array.isArray(req.body?.rooms) ? req.body.rooms : []
     if (rawRooms.length === 0 || rawRooms.length > MAX_ROOMS) throw new HttpError(400, 'Invalid rooms')
     const customerName = requireString(req.body?.fullName, 'fullName', { max: 120, optional: true })
@@ -409,9 +438,16 @@ router.post(
       ),
       returningCustomer: await isReturningCustomer(user.id),
       userId: user.id,
+      email: user.authEmail,
     })
+    if (quoteResult.voucherError?.code === 'not_found') noteVoucherMiss(clientIp(req))
     if (quoteResult.couponError) throw new HttpError(409, quoteResult.couponError.message, quoteResult.couponError)
     if (quoteResult.voucherError) throw new HttpError(409, quoteResult.voucherError.message, quoteResult.voucherError)
+    // The sum the customer approved. Paying for rooms beyond a gift is never assumed, and a sum that changed meanwhile is shown first.
+    const approved = req.body?.acceptedTotal
+    const approvedMatches = typeof approved === 'number' && Math.abs(approved - quoteResult.quote.total) < 0.005
+    if (approved != null && !approvedMatches) throw new HttpError(409, 'הסכום או יתרת המתנה התעדכנו. בדקו את הסיכום ואשרו שוב')
+    if (quoteResult.quote.voucherPackagesUsed > 0 && quoteResult.quote.total > 0 && !approvedMatches) throw new HttpError(409, 'המתנה מכסה חלק מההזמנה. רעננו את העמוד ואשרו את התשלום על החדרים הנוספים')
     const { quote, coupon, friend, rewards, voucher } = quoteResult
     if (friend && (await isOwnPhone(friend.referrerId, orderPhone))) throw new HttpError(409, FRIEND_ERRORS.own, { code: 'friend_own' })
 
@@ -431,7 +467,6 @@ router.post(
     }
 
     // Petite Friends rewards are held for this order the same way, and given back if it does not go through.
-    const orderId = randomUUID()
     const undo = async () => {
       await revertVoucher(voucher?.id, voucherUsed)
       if (quote.rewardsUsed) await releaseRewards(orderId)
@@ -444,6 +479,7 @@ router.post(
     let payment
     try {
       payment = await charge({
+        idempotencyKey: orderId,
         amount: quote.total,
         description: `Petite Dreams — ${rooms.length} room package(s)`,
         customerEmail: user.email,
@@ -464,7 +500,8 @@ router.post(
       discount_total: quote.discountTotal,
       total: quote.total,
       payment_option: req.body?.paymentOption === 'installments' ? 'installments' : 'full',
-      payment_provider: payment.provider,
+      // A studio gift is not a payment: the order says so instead of showing a payment that never was.
+      payment_provider: payment.provider === 'none' && voucherUsed > 0 && voucher.source === 'studio' ? 'studio_gift' : payment.provider,
       payment_reference: payment.reference,
       coupon_id: quote.couponApplied && coupon ? coupon.id : null,
       coupon_code: quote.couponApplied ? (friend ?? coupon).code : '',
@@ -494,7 +531,10 @@ router.post(
       orderResult = await db.from('orders').insert(orderFields).select('*').single()
     }
     // No order was saved: the gift packages go back to the voucher.
-    if (orderResult.error) await undo()
+    if (orderResult.error) {
+      await undo()
+      if (orderResult.error.code === '23505' && (await answerWithExisting())) return
+    }
     const order = unwrap(orderResult)
 
     if (voucherUsed > 0) {
@@ -600,22 +640,13 @@ router.post(
 
     try {
       // Sent only here, after the payment succeeded; the order id as key means it never goes out twice.
-      const email = orderConfirmationEmail({ order, items, lines: quote.lines, contacts: await siteContacts() })
+      const email = orderConfirmationEmail({ order, items, lines: quote.lines, studioGift: voucher?.source === 'studio', contacts: await siteContacts() })
       await sendEmail({ to: user.email, ...email, idempotencyKey: `order-confirmation:${order.id}` })
     } catch (err) {
       console.error('[orders] confirmation email failed', err)
     }
 
-    res.status(201).json({
-      order: {
-        id: order.id,
-        orderNumber: order.order_number,
-        total: Number(order.total),
-        discountTotal: Number(order.discount_total),
-        voucherPackagesUsed: voucherUsed,
-      },
-      items: items.map((item) => ({ id: item.id, roomId: item.room_id, packageId: item.package_id })),
-    })
+    res.status(201).json(orderResponse(order, items))
   }),
 )
 

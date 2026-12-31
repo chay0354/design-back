@@ -7,7 +7,7 @@ import { normalizeGap, observe } from '../lib/ella/improvement.js'
 import { PATCH_REVISION } from '../lib/assistant/knowledge.js'
 import { guarded } from '../lib/assistant/guard.js'
 import { assistantPrompt, suggestions, gatesFrom, liveGates, serviceFaq, sharedSources } from '../lib/assistant/prompt.js'
-import { rateLimiter } from '../lib/rateLimit.js'
+import { clientIp, rateLimiter } from '../lib/rateLimit.js'
 import { faqText } from '../lib/assistant/faqText.js'
 import { liveFeatures } from '../lib/liveFeatures.js'
 
@@ -64,7 +64,7 @@ router.post(
       .map((m) => ({ role: m?.role === 'assistant' ? 'model' : 'user', text: String(m?.text || '').trim().slice(0, MAX_CHARS) }))
       .filter((m) => m.text)
     if (!messages.length || messages[messages.length - 1].role !== 'user') throw new HttpError(400, 'נא לכתוב הודעה')
-    const key = req.ip || 'anon'
+    const key = clientIp(req)
     if (limited(key)) throw new HttpError(429, 'שלחתם הרבה הודעות ברצף. נסו שוב בעוד כמה דקות')
 
     const texts = await siteTexts()

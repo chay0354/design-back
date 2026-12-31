@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import { randomUUID } from 'node:crypto'
 import QRCode from 'qrcode'
 import { optionalUser, requireUser } from '../lib/auth.js'
 import { getAdmin, unwrap } from '../lib/supabaseAdmin.js'
@@ -6,6 +7,7 @@ import { HttpError, isEmail, requireString, route } from '../lib/http.js'
 import { newVoucherCode, normalizeCode } from '../lib/codes.js'
 import { voucherExpiry, voucherProblem } from '../lib/commerce.js'
 import { charge } from '../lib/payments.js'
+import { clientIp, rateLimiter } from '../lib/rateLimit.js'
 import { MAX_VOUCHER_PACKAGES, getSetting, getVoucherPrice } from '../lib/settings.js'
 import {
   emailConfigured,
@@ -17,11 +19,24 @@ import {
   voucherRecipientEmail,
   siteContacts,
   voucherRedeemUrl,
+  voucherStartUrl,
   voucherValidUntil,
 } from '../lib/email.js'
 
 const router = Router()
 const CODE_RE = /^PD-[A-Z0-9]{4,12}$/
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** Guessing codes: after this many wrong ones from one address, every answer waits. */
+const tooManyMisses = rateLimiter(15, 10 * 60 * 1000)
+const blocked = new Map()
+export function guardVoucherGuess(ip) {
+  if ((blocked.get(ip) || 0) > Date.now()) throw new HttpError(429, 'יותר מדי ניסיונות. אפשר לנסות שוב בעוד כמה דקות')
+}
+export function noteVoucherMiss(ip) {
+  if (tooManyMisses(ip)) blocked.set(ip, Date.now() + 10 * 60 * 1000)
+  if (blocked.size > 5000) for (const [key, until] of blocked) if (until < Date.now()) blocked.delete(key)
+}
 
 export function whatsappText(voucher) {
   const lines = [
@@ -53,7 +68,7 @@ export function shareUrl(code) {
 export const isStudioGift = (voucher) => voucher?.source === 'studio'
 
 /** Issues free packages as a voucher with a unique code (admin only). The recipient redeems it like any gift. */
-export async function issueStudioGift({ packagesCount, recipientNames, recipientEmail = '', personalMessage = '', internalNote = '', validUntil = null, giverName }) {
+export async function issueStudioGift({ packagesCount, recipientNames, recipientEmail = '', personalMessage = '', internalNote = '', validUntil = null, giverName, boundEmail = '', issuedBy = null }) {
   const fields = {
     source: 'studio',
     packages_count: packagesCount,
@@ -66,11 +81,20 @@ export async function issueStudioGift({ packagesCount, recipientNames, recipient
     personal_message: personalMessage,
     internal_note: internalNote,
     ...(validUntil ? { valid_until: validUntil } : {}),
+    ...(boundEmail ? { bound_email: boundEmail } : {}),
+    ...(issuedBy ? { issued_by: issuedBy } : {}),
   }
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const { data, error } = await getAdmin().from('gift_vouchers').insert({ ...fields, code: newVoucherCode() }).select('*').single()
     if (!error) return data
-    if (['PGRST204', '42703'].includes(error.code)) throw new HttpError(409, 'צריך קודם להריץ את עדכון מסד הנתונים (מיגרציה 20261229000000)')
+    if (['PGRST204', '42703'].includes(error.code)) {
+      // Before the newest columns exist a transferable gift still works; a personal one must never go out unprotected.
+      if (!boundEmail && 'issued_by' in fields) {
+        delete fields.issued_by
+        continue
+      }
+      throw new HttpError(409, 'צריך קודם להריץ את עדכון מסד הנתונים (מיגרציה 20261231000000)')
+    }
     if (error.code !== '23505') throw error
   }
   throw new HttpError(500, 'Could not create a unique voucher code')
@@ -82,6 +106,7 @@ export function buyerView(voucher) {
     code: voucher.code,
     packagesCount: voucher.packages_count,
     packagesRedeemed: voucher.packages_redeemed,
+    packagesRemaining: Math.max(0, voucher.packages_count - (voucher.packages_redeemed || 0)),
     recipientNames: voucher.recipient_names,
     recipientEmail: voucher.recipient_email,
     recipientPhone: voucher.recipient_phone,
@@ -198,8 +223,21 @@ router.post(
       packages_count: packagesCount,
     }
 
+    // One press of the button is one purchase: a repeated send (double tap, retry after a lost connection) gets the same voucher.
+    const requestId = UUID_RE.test(body.requestId || '') ? body.requestId.toLowerCase() : randomUUID()
+    const answerWithExisting = async () => {
+      const found = unwrap(await getAdmin().from('gift_vouchers').select('*').eq('id', requestId).maybeSingle())
+      if (!found) return false
+      if (found.buyer_email !== buyerEmail || found.source === 'studio') throw new HttpError(409, 'לא ניתן להשלים את ההזמנה. רעננו את העמוד ונסו שוב')
+      const paid = unwrap(await getAdmin().from('orders').select('order_number').eq('purchased_voucher_id', found.id).maybeSingle())
+      res.status(200).json({ voucher: buyerView(found), orderNumber: paid?.order_number ?? null, delivery: { emailed: Boolean(found.sent_at), emailConfigured: emailConfigured() } })
+      return true
+    }
+    if (await answerWithExisting()) return
+
     const price = await getVoucherPrice(packagesCount)
     const payment = await charge({
+      idempotencyKey: requestId,
       amount: price,
       description: `Petite Dreams gift voucher — ${packagesCount} package(s)`,
       customerEmail: buyerEmail,
@@ -212,6 +250,7 @@ router.post(
         .from('gift_vouchers')
         .insert({
           ...fields,
+          id: requestId,
           code: newVoucherCode(),
           price_paid: price,
           payment_provider: payment.provider,
@@ -221,6 +260,7 @@ router.post(
         .single()
       if (!error) voucher = data
       else if (error.code !== '23505') throw error
+      else if (await answerWithExisting()) return
     }
     if (!voucher) throw new HttpError(500, 'Could not create a unique voucher code')
 
@@ -330,7 +370,7 @@ router.get(
     // Only a voucher that was really issued (after its payment) has a QR.
     const issued = unwrap(await getAdmin().from('gift_vouchers').select('id').eq('code', code).maybeSingle())
     if (!issued) throw new HttpError(404, 'Voucher not found')
-    const png = await QRCode.toBuffer(voucherRedeemUrl(code), {
+    const png = await QRCode.toBuffer(voucherStartUrl(code), {
       width: 480,
       margin: 2,
       color: { dark: '#3C3834', light: '#FFFFFF' },
@@ -345,22 +385,29 @@ router.get(
 router.get(
   '/:code',
   route(async (req, res) => {
+    guardVoucherGuess(clientIp(req))
     const code = normalizeCode(req.params.code)
     if (!CODE_RE.test(code)) {
+      noteVoucherMiss(clientIp(req))
       res.json({ valid: false, reason: 'not_found' })
       return
     }
     const voucher = unwrap(await getAdmin().from('gift_vouchers').select('*').eq('code', code).maybeSingle())
     if (!voucher) {
+      noteVoucherMiss(clientIp(req))
       res.json({ valid: false, reason: 'not_found' })
       return
     }
     const remaining = voucher.packages_count - voucher.packages_redeemed
     const reason = voucherProblem(voucher)
+    // A gift that cannot be used says only that: no names, message or balance.
+    if (reason) return res.set('Cache-Control', 'no-store').json({ valid: false, reason, code: voucher.code })
     res.set('Cache-Control', 'no-store')
     res.json({
-      valid: !reason,
-      reason,
+      valid: true,
+      reason: null,
+      studio: isStudioGift(voucher),
+      personal: Boolean(voucher.bound_email),
       code: voucher.code,
       packagesCount: voucher.packages_count,
       packagesRemaining: Math.max(0, remaining),

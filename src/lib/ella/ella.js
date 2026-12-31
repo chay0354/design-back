@@ -223,7 +223,7 @@ ${JSON.stringify(SPATIAL_RULESET)}
 ${service.business}
 ${service.technical}
 
-${sharedSources(texts, { ella: true, masterclass: can.masterclass === true })}
+${sharedSources(texts, { ella: true, masterclass: can.masterclass === true }, price)}
 
 ## ידע מקצועי${preview ? ' (תצוגת צוות: כולל טיוטות שלא אושרו)' : ''}
 ${usable(state, live, preview).map((x) => `[${x.id}] ${x.topic}\n${x.text}${x.guide ? `\nמתוך המדריך:\n${x.guide}` : ''}\nאסור: ${x.never}\nדוגמת תשובה (לא נתון על הלקוח): ${x.example}`).join('\n\n')}

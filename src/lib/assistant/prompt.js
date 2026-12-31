@@ -1,3 +1,4 @@
+import { FAQ } from '../helpFaq.js'
 import { BUSINESS, RULES, TECHNICAL } from './knowledge.js'
 import { faqText } from './faqText.js'
 import { PROMPT_VERSION } from '../yourRoomPrompt.js'
@@ -114,9 +115,9 @@ export function availableSource(item) {
 export function knowledgeText(gates = DEFAULT_GATES, price = null) {
   const business = BUSINESS.items
     .map((item) => {
-      const gate = gates[item.gate] ?? null
+      const gate = item.id==='B084' ? true : gates[item.gate] ?? null
       if (!availableSource(item) || gate !== true) return `[${item.id}] ש: ${item.question} ${gateNote(gate)} ללא נוסח זמין לפרסום`
-      return `[${item.id}] ${item.category} | ש: ${item.question}\nת: ${answerFor(item,gates,price)}${gateNote(gate)}${routeNote(item.route, gate === true)}`
+      return `[${item.id}] ${item.category} | ש: ${item.question}\nת: ${answerFor(item,gates,price)}${gateNote(gate)}${routeNote(item.route, gate === true && (item.route!=='masterclass' || gates.masterclass===true))}`
     })
     .join('\n')
   const technical = TECHNICAL.items
@@ -130,19 +131,29 @@ export function knowledgeText(gates = DEFAULT_GATES, price = null) {
 export const liveGates = (live = {}) => ({ ella: live.ella === true, masterclass: live.masterclass === true, magazine: live.edit === true, corners: live.corners === true })
 
 /** One source for the service answers: the FAQ and the terms exactly as the site shows them now. */
-export function serviceFaq(texts = {}, live = {}) {
+const faqItems = new Map(FAQ.flatMap(section => section.items.map(item => [item.id,item])))
+const furnitureParts = faqItems.get('furniture').a
+
+export function serviceFaq(texts = {}, live = {}, price = null) {
   const gates = {...gatesFrom(texts), ...liveGates(live)}
   const answers = {}
-  for (const [name,id] of [['included','B002'],['paint','B020']]) {
-    const item=BUSINESS.items.find(r=>r.id===id)
-    if(item && availableSource(item) && gates[item.gate]===true)
-      answers['faq2.package.'+name+'.a0']=answerFor(item,gates)
+  const read = id => {
+    const item = BUSINESS.items.find(r => r.id === id)
+    return item && availableSource(item) && gates[item.gate] === true ? answerFor(item,gates,price) : ''
   }
+  const assign = (key, ...parts) => {
+    if (parts.every(Boolean)) answers['faq2.'+key+'.a0'] = parts.join(' ')
+  }
+  assign('package.included',read('B002'))
+  assign('package.different-room',read('B009'),'ניתן להתאים את מיקום הפריטים למבנה החדר, לחלונות ולריהוט הקיים.')
+  assign('package.paint',read('B020'),'מומלץ לבדוק דוגמת צבע בחדר, משום שתאורה ותנאי החלל משפיעים על מראה הגוון.')
+  assign('purchase.price',read('B032'),read('B033'))
+  if(gates.mix_match!==true) assign('package.partial','לא. תוכלו ליישם את העיצוב במלואו או לבחור רק את מה שמתאים לכם ולשלב פריטים קיימים.')
   return answers
 }
 
-export const sharedSources = (texts, live) => `## שאלות ותשובות כפי שהן מופיעות באתר
-${faqText({...serviceFaq(texts,live),...texts}, live)}
+export const sharedSources = (texts, live, price) => `## שאלות ותשובות כפי שהן מופיעות באתר
+${faqText({...serviceFaq(texts,live,price),...texts}, live)}
 
 ## מתוך התקנון המפורסם (המקור לביטולים, החזרים, שוברים ותנאי השירות)
 כשמאגר הידע סותר את התקנון, התקנון קובע. מסבירים אותו בקצרה, לא קובעים זכאות במקרה פרטי ומפנים לתקנון המלא.
@@ -206,6 +217,14 @@ export function suggestions(page,gates) {
 }
 export function answerFor(item,gates,price) {
   let text=item.answer
+  if(item.id==='B138')return faqItems.get('redeem').a[0].text
+  if(['B011','B074','B084'].includes(item.id)){
+    const active=gates.masterclass===true
+    const guidance=furnitureParts[active?1:2].text
+    if(item.id==='B011')return furnitureParts[0].text+' '+guidance
+    if(item.id==='B084'&&!active)return guidance
+    return text+' '+guidance
+  }
   const room=process.env.YOUR_ROOM_RELEASE_REVISION===PROMPT_VERSION
   if(item.id==='B002'){
     const parts=text.split('\n\n')

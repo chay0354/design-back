@@ -39,7 +39,8 @@ export function obvious(q){
   const exact=records.find(r=>r.question===q)
   if(exact && !['B084','B085','B126'].includes(exact.id))return [exact.id]
   if(/הנחת לקוח|כמה עולה לי|מחיר אישי|כמה זה עולה לי/.test(q))return ['personalPrice']
-  if(/מאסטר קלאס|מאסטרקלאס|masterclass|petite edit/i.test(q))return ['coming']
+  if(/מאסטר קלאס|מאסטרקלאס|masterclass/i.test(q))return /מגזין|petite edit/i.test(q)?['coming']:['B084']
+  if(/petite edit/i.test(q))return ['coming']
   if(/איך השירות עובד|^איך זה עובד/.test(q))return ['B001']
   if(/האם אוכל לראות את העיצוב בחדר שלי|להעלות תמונה שלי|הדמיה של החדר שלי/.test(q))return ['B009']
   if(/איך בוחרים גוונים|כולל בחירת גוונים/.test(q))return ['B020']
@@ -64,7 +65,7 @@ export function compose(ids,{gates,price,eligible,page,question}){
   for(const id of [...new Set(ids)].sort((a,b)=>Number(a==='design')-Number(b==='design'))){
     const item=records.find(r=>r.id===id)
     if(item && (item.enabled===false || ['draft','retired'].includes(item.publication)))return null
-    if(item?.gate && gates[item.gate]!==true && !['B123','B126'].includes(id)){lines.push('האפשרות הזו אינה זמינה כרגע.');continue}
+    if(item?.gate && gates[item.gate]!==true && !['B123','B126','B084'].includes(id)){lines.push('האפשרות הזו אינה זמינה כרגע.');continue}
     if(Object.hasOwn(supportSteps,id)){
       let body=supportSteps[id]
       if(id==='T032'&&!/ניסיתי|בדקתי/.test(question))body='בדקו אם נשארה שאלה ללא מענה. '+body
@@ -107,7 +108,7 @@ export function compose(ids,{gates,price,eligible,page,question}){
     if(id==='B058')body='פתחו את ההזמנה אצל הספק. '+body
     if(['B147','B148','B149'].includes(id)){body='אפשר לפנות ישירות לסטודיו במייל.';mail=true}
     if(item.route==='support_email'||id.startsWith('T'))mail=true
-    if(!path && item.route!=='ella')path=ROUTES[item.route]||''
+    if(!path && item.route!=='ella' && (item.route!=='masterclass'||gates.masterclass===true))path=ROUTES[item.route]||''
     if(/https?:|www\.|@|\[[^\]]+\]|[BT]\d{3}|\d+\s*%/.test(body)||(/₪/.test(body)&&id!=='B032'))return null
     if(gates.ella!==true&&/Ella|אֶלָּה/.test(body)&&!body.includes('אינה זמינה'))return null
     if(gates.mix_match!==true&&/Mix & Match/i.test(body))return null

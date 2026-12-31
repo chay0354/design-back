@@ -43,8 +43,8 @@ export function systemPrompt({ texts = {}, page = '', live } = {}) {
 router.get(
   '/live',
   route(async (_req, res) => {
-    const [live,texts]=await Promise.all([liveFeatures(),siteTexts()])
-    res.set('Cache-Control', 'public, max-age=60').json({...live,serviceFaq:serviceFaq(texts,live)})
+    const [live,texts,price]=await Promise.all([liveFeatures(),siteTexts(),publicPrice()])
+    res.set('Cache-Control', 'no-store').json({...live,serviceFaq:serviceFaq(texts,live,price)})
   }),
 )
 
@@ -73,7 +73,7 @@ router.post(
     const live = await liveFeatures()
     const gates={...gatesFrom(texts),...liveGates(live)}
     const [eligible,price]=await Promise.all([eligibility(req.user),publicPrice()])
-    const result=await guarded(messages,{page,gates,price,eligible,sources:sharedSources(texts,live)})
+    const result=await guarded(messages,{page,gates,price,eligible,sources:sharedSources(texts,live,price)})
     if(result.reason){
       try{
         if((await getSetting('ella'))?.improvement===true){

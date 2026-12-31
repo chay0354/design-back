@@ -15,7 +15,7 @@ test('one source: the FAQ and the terms as edited in the admin reach the assista
   const closed = systemPrompt({ texts, live: { ella: false, masterclass: false, edit: false, corners: false } })
   assert.match(closed, /תנאי ביטול שנערכו בניהול/)
   assert.match(closed, /תוקף שנערך בניהול/)
-  assert.doesNotMatch(faqText(texts, {}), /Masterclass|מי זאת אלה/)
+  assert.doesNotMatch(faqText(texts, {}), /באזור האישי מחכה לכם Furniture Masterclass|מי זאת אלה/)
   assert.match(faqText(texts, { ella: true, masterclass: true }), /Masterclass[\s\S]*מי זאת אלה/)
 })
 
@@ -113,4 +113,38 @@ test('prelaunch 01: verify every field and retry once without leaking a rejected
   assert.equal(count,2)
   assert.doesNotMatch(blocked.reply,/example|₪/)
   assert.ok(blocked.reply.endsWith(EMAIL_CTA))
+})
+
+import { serviceFaq, sharedSources } from '../src/lib/assistant/prompt.js'
+
+test('FAQ V2: furniture guidance follows publication and has no closed action',()=>{
+  for(const masterclass of [false,true,null]){
+    const gates={...DEFAULT_GATES,masterclass}
+    const copy=faqText({}, {masterclass})
+    const expected=masterclass?'באזור האישי מחכה לכם Furniture Masterclass':'בקרוב יעמוד לרשותכם באזור האישי Furniture Masterclass'
+    assert.ok(copy.includes(expected))
+    assert.equal(copy.match(/Furniture Masterclass/g).length,1)
+    for(const id of ['B011','B074','B084']){
+      const {reply}=compose([id],{...context,gates,question:'ריהוט'})
+      assert.ok(reply.includes(expected))
+      assert.match(reply,/הריהוט עצמו אינו כלול/)
+      if(!masterclass)assert.doesNotMatch(reply,/\(\/account\)/)
+      else if(id!=='B011')assert.match(reply,/\(\/account\)/)
+    }
+  }
+})
+test('FAQ V2: source, gates and price refresh, no repeated voucher entry',()=>{
+  const closed=serviceFaq({'assistant.gates':'{"mix_match":false}'},{},null)
+  assert.doesNotMatch(closed['faq2.package.paint.a0'],/Mix|Ella/)
+  assert.doesNotMatch(closed['faq2.purchase.price.a0'],/₪/)
+  for(const price of [505,575]){
+    const faq=serviceFaq({},{ella:true},price)
+    assert.match(faq['faq2.package.paint.a0'],/ארבעה.*דוגמת צבע/)
+    assert.match(faq['faq2.package.different-room.a0'],/אינה תכנית/)
+    assert.ok(faq['faq2.purchase.price.a0'].includes(price+' ₪'))
+    assert.match(faq['faq2.purchase.price.a0'],/חד-פעמית/)
+  }
+  assert.match(sharedSources({'faq2.package.paint.a0':'נוסח מהניהול'},{},null),/נוסח מהניהול/)
+  assert.match(faqText(),/נשמר ומוחל אוטומטית/)
+  assert.match(direct('איך מממשים שובר?'),/מועדים שונים/)
 })

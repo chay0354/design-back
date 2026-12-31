@@ -2,7 +2,7 @@ import { FAQ } from '../helpFaq.js'
 
 /** The FAQ as the site shows it now: the admin's edited wording wins, and what is not open yet is left out. */
 export function faqText(texts = {}, live = {}) {
-  const shown = (when) => !when || live[when] === true
+  const shown = (when)  => when === 'masterclassSoon' ? live.masterclass !== true : !when || live[when] === true
   return FAQ.map((section) => {
     const items = section.items.filter((item) => shown(item.when)).map((item) => {
       const key = `faq2.${section.id}.${item.id}`

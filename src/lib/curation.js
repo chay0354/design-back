@@ -64,8 +64,8 @@ export function slotQueries(slot, { motifs, style, age }) {
     ],
     rug: [
       [`${r.rug} rug kids bedroom`, [rugs]],
-      [`${single} rug kids room`, [rugs, artMotifs]],
-      [`cotton woven rug ${room}`, [rugs]],
+      [`cotton round rug bedroom`, [rugs]],
+      [`${single} play mat rug kids`, [rugs, artMotifs]],
     ],
     art: [
       [`${single} ${room} wall art poster`, [nurseryArt, artMotifs]],
@@ -458,7 +458,12 @@ async function collect({ slot, category, groups, phrase, query, concept, limit, 
     raw = r.products.filter((p) => !p.partial)
     out.found = r.found
   }
-  const { list, known } = shortlist(raw, phrase ? groups : null, ctx, { rejected: new Set(state.rejectedKeys), category, taste: ctx.taste })
+  let { list, known } = shortlist(raw, phrase ? groups : null, ctx, { rejected: new Set(state.rejectedKeys), category, taste: ctx.taste })
+  if (phrase && list.length < Math.min(limit, 2)) {
+    const byVol = await deps.search(phrase, { pageSize: 50, sort: 'LAST_VOLUME_DESC' })
+    out.found += byVol.length
+    ;({ list, known } = shortlist([...raw, ...byVol], groups, ctx, { rejected: new Set(state.rejectedKeys), category, taste: ctx.taste }))
+  }
   out.known = known
   let chosen = []
   const top = list.slice(0, 10)

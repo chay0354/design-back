@@ -184,15 +184,19 @@ export function topicSuggestions({ world = '', age = '', gender = '' } = {}) {
     .sort((a, b) => Number(b.fits) - Number(a.fits))
     .map(({ world: w, topic, fits, ages, name, nameEn }) => ({ world: w, topic, fits, ages, name, nameEn }))
 }
-/** Three design directions for a topic: style, colour family, materials and wall treatment that belong together. */
-export function designDirections({ world = '', topic = '' } = {}) {
-  const t = TOPICS.find((x) => x.topic === topic && (!world || x.world === world))
+/** Three design directions for a topic (or the best-fitting topic when only a world was chosen): style, colour family, materials and wall treatment. */
+export function designDirections({ world = '', topic = '', age = '', gender = '' } = {}) {
+  let t = topic ? TOPICS.find((x) => x.topic === topic && (!world || x.world === world)) : null
+  if (!t && world) {
+    const first = topicSuggestions({ world, age, gender })[0]
+    t = first ? TOPICS.find((x) => x.topic === first.topic && x.world === first.world) : null
+  }
   if (!t) return []
   return stylesFor(t).map((style, i) => {
     const rule = STYLE_RULES[style]
     const scale = t.scales[i % t.scales.length]
     return {
-      id: `${topicKey(t.world, t.topic)}/${style}`, style, scale, wallLayout: rule.walls[0], materials: rule.materials,
+      id: `${topicKey(t.world, t.topic)}/${style}`, topic: t.topic, style, scale, wallLayout: rule.walls[0], materials: rule.materials,
       title: `${t.topic} · ${rule.he}`,
       concept: `${t.topic} בסגנון ${rule.he}: ${rule.mood}. ${rule.materials.join(', ')}, בגוונים ${SCALE_HE[scale]}.`,
       name: i ? '' : t.name, nameEn: i ? '' : t.nameEn,

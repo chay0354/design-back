@@ -25,7 +25,7 @@ globalThis.fetch = async (input, init = {}) => {
   rows.set(eq('key'), { ...old, ...body })
   return one(rows.get(eq('key')))
 }
-const { KEY, DEFAULTS, SLOTS, controlCuration, decideProposal, learn, readCuration, shortlist, slotQueries, tickCuration, knownMarks, cleanSettings } = await import('../src/lib/curation.js')
+const { KEY, DEFAULTS, SLOTS, controlCuration, decideProposal, learn, publicView, readCuration, shortlist, slotQueries, tickCuration, knownMarks, cleanSettings } = await import('../src/lib/curation.js')
 const { TOPICS, designDirections, topicSuggestions } = await import('../src/lib/curationTopics.js')
 
 // A shop that answers every phrase with titles made of its own words, like a real relevance search, plus noise.
@@ -160,4 +160,57 @@ test('08: every topic gives directions and searchable parts, and choosing a worl
   assert.throws(() => cleanSettings({ hours: 99 }, DEFAULTS))
   assert.ok(knownMarks([{ url: 'https://www.aliexpress.com/item/1005001234567.html' }]).has('aliexpress:1005001234567'))
   assert.equal(KEY, 'studio_curation_v2')
+})
+
+test('studio-qa fixes: world-only directions, strict data/room filters, reason learning, fast collection proposal, and live credits blocker', async () => {
+  // 1. Choosing a world immediately yields 3 design directions without picking a subtopic first.
+  const worldDirs = designDirections({ world: 'עולם החיות', age: '0-2', gender: 'girl' })
+  assert.equal(worldDirs.length, 3)
+  assert.ok(worldDirs.every((d) => d.topic && d.title && d.style && d.scale))
+
+  // 2. Strict data, non-kids-room, and lamp-parts filtering in shortlist().
+  const badItems = [
+    { id: '1', title: 'Kids Rattan Pendant Lamp Nursery', image: 'https://ae01.alicdn.com/kf/Saaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1.jpg', url: 'https://www.aliexpress.com/item/1.html', price: '197.90', currency: 'ILS', rating: '', purchases: '0' },
+    { id: '2', title: 'Green Leaf Wall Sticker Kitchen Living Room Nature Home Decor', image: 'https://ae01.alicdn.com/kf/Saaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2.jpg', url: 'https://www.aliexpress.com/item/2.html', price: '29.90', currency: 'ILS', rating: '97%', purchases: '120' },
+    { id: '3', title: '10pcs Chandelier Crystal Glass Prisms Suncatcher Hanging Pendant Parts', image: 'https://ae01.alicdn.com/kf/Saaaaaaaaaaaaaaaaaaaaaaaaaaaaaa3.jpg', url: 'https://www.aliexpress.com/item/3.html', price: '24.90', currency: 'ILS', rating: '98%', purchases: '300' },
+    { id: '4', title: 'Nursery Fabric Pendant Lamp Warm Kids Bedroom Ceiling Light', image: 'https://ae01.alicdn.com/kf/Saaaaaaaaaaaaaaaaaaaaaaaaaaaaaa4.jpg', url: 'https://www.aliexpress.com/item/4.html', price: '180.00', currency: 'ILS', rating: '96%', purchases: '42' },
+  ]
+  const filtered = shortlist(badItems, null, { marks: new Set() }, { category: 'מנורה' })
+  assert.deepEqual(filtered.list.map((p) => p.id), ['4'])
+
+  // 3. Learning from rejection reasons ("מחיר", "איכות", "צבע") enforces caps and rules deterministically.
+  const reviewedItems = [
+    { id: 'p1', title: 'מנורת דוב עץ', price: '491.90 ILS', facts: { sugCategory: 'מנורה', sugMaterials: 'עץ', sugColors: 'כתום' } },
+    { id: 'p2', title: 'מנורת בד כתומה', price: '140 ILS', facts: { sugCategory: 'מנורה', sugMaterials: 'בד', sugColors: 'כתום' } },
+    { id: 'p3', title: 'שטיח צמר', price: '120 ILS', facts: { sugCategory: 'שטיח', sugMaterials: 'צמר' } },
+  ]
+  const taste = learn(reviewedItems, {
+    p1: { status: 'rejected', category: 'מנורה', reason: 'מחיר' },
+    p2: { status: 'rejected', category: 'מנורה', reason: 'צבע' },
+    p3: { status: 'rejected', category: 'שטיח', reason: 'איכות' },
+  })
+  assert.ok(taste.priceCap['מנורה'] && taste.priceCap['מנורה'] < 491)
+  assert.deepEqual(taste.qualityBar['שטיח'], { minRating: 93, minPurchases: 15 })
+  assert.ok(taste.rules.some((r) => r.includes('מנורה')))
+  assert.ok(taste.disliked[0].includes('491.90 ILS') && taste.disliked[0].includes('מחיר'))
+  const priceFiltered = shortlist([
+    { id: '10', title: 'Expensive Kids Fabric Pendant Lamp', image: 'https://ae01.alicdn.com/kf/Sbbbbbbbbbbbbbbbbbbbbbbbbbbbb10.jpg', url: 'https://www.aliexpress.com/item/10.html', price: '1117.99', currency: 'ILS', rating: '98%', purchases: '50' },
+    { id: '11', title: 'Affordable Kids Fabric Pendant Lamp', image: 'https://ae01.alicdn.com/kf/Sbbbbbbbbbbbbbbbbbbbbbbbbbbbb11.jpg', url: 'https://www.aliexpress.com/item/11.html', price: '190.00', currency: 'ILS', rating: '96%', purchases: '50' },
+  ], null, { marks: new Set() }, { category: 'מנורה', taste })
+  assert.deepEqual(priceFiltered.list.map((p) => p.id), ['11'])
+
+  // 4. Even when an existing board has many open lines and maxProducts is 12, a complete collection proposal is produced.
+  reset()
+  const manyLines = Array.from({ length: 20 }, (_, i) => ({ id: `l${i}`, name: `מנורת בד חדר ילדים ${i}`, category: 'מנורה' }))
+  setBuilder({ boards: [{ id: 'ew', name: 'Enchanted Woodland', concept: 'יער', age: '0-2', gender: 'unisex', scale: 'happy-colorful', pieces: [], options: [], assets: [], plan: manyLines }] })
+  await controlCuration('start', { hours: 1, maxProducts: 12, maxCollections: 2 })
+  for (let i = 0; i < 12; i += 1) await tickCuration({ deps, budgetMs: 400 })
+  const afterRun = await readCuration()
+  assert.ok(afterRun.proposals.length >= 1, 'should propose at least one collection despite open board lines')
+
+  // 5. publicView exposes scraping credits state and raises a visible blocker when ScrapingBee has no credits.
+  const view = publicView(afterRun, { scraping: { state: 'no_credits', remaining: 0, max: 1000, renewalDate: '2026-06-01' } })
+  assert.equal(view.connections.scraping.state, 'no_credits')
+  assert.equal(view.connections.scraping.remaining, 0)
+  assert.ok(view.blockers.some((b) => b.code === 'scraping_credits' && /ScrapingBee/.test(b.text)))
 })

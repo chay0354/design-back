@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { translateQuery, rankResults } from '../src/lib/searchRelevance.js'
+import { translateQuery, rankResults, relaxedPhrases } from '../src/lib/searchRelevance.js'
+import { findProducts } from '../src/lib/productSearch.js'
 
 test('AD-05: Hebrew design query becomes English keywords with the noun last', () => {
   const t = translateQuery('מנורות תקרה ראטן בוהו')
@@ -54,5 +55,30 @@ test('08: an unknown word is reported, a near match is marked as partial', () =>
   assert.deepEqual(translateQuery('מנורת קפיצון בד').unknown, ['קפיצון'])
   const [near] = rankResults([{ title: 'Fabric Table Lamp' }], 'מנורת בד תלויה')
   assert.deepEqual(near.partial, ['pendant'])
+  assert.deepEqual(near.partialHe, ['תלויה'])
   assert.deepEqual(translateQuery('מדבקות פרחים ורודים').required.map((g) => g[0]), ['flower', 'pink'])
+})
+
+test('studio-qa fixes: chandelier prisms and lamp parts are dropped; multi-qualifier search falls back to marked partial matches', async () => {
+  const glass = rankResults([
+    { title: '10pcs Glass Crystal Chandelier Prism Suncatcher Pendant Hanging Beads', purchases: '500' },
+    { title: 'Glass Lamp Shade Replacement Cover Only', purchases: '300' },
+    { title: 'Ceiling Fan Pull Chain Extender Velvet Glass Pendant', purchases: '200' },
+    { title: 'Vintage Milk Glass Pendant Lamp Hanging Ceiling Light', purchases: '90' },
+  ], 'מנורת זכוכית תלויה').map((p) => p.title)
+  assert.deepEqual(glass, ['Vintage Milk Glass Pendant Lamp Hanging Ceiling Light'])
+
+  const t = translateQuery('מנורת בד תלויה לוויתן')
+  assert.ok(relaxedPhrases(t, 2).length >= 1)
+  const queries = []
+  const search = async (q) => {
+    queries.push(q)
+    if (q.includes('whale')) return []
+    return [{ id: '99', title: 'Linen Fabric Pendant Hanging Lamp Nursery', purchases: '80', image: 'https://img/99.jpg', price: '120', currency: 'ILS' }]
+  }
+  const res = await findProducts('מנורת בד תלויה לוויתן', { search })
+  assert.equal(res.products.length, 1)
+  assert.deepEqual(res.products[0].partial, ['whale'])
+  assert.deepEqual(res.products[0].partialHe, ['לוויתן'])
+  assert.ok(queries.length >= 2)
 })

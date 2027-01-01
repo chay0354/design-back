@@ -19,7 +19,7 @@ import { cleanProductImage } from '../lib/productImageClean.js'
 import { productVariants, variantAffiliateLink, suggestProductTags } from '../lib/productVariants.js'
 import { processProductImage, pickBestImage } from '../lib/productImageProcess.js'
 import { prepareStudioItems, prepareStudioItem } from '../lib/studioPrepare.js'
-import { controlCuration, decideProposal, publicView, readCuration, tickCuration } from '../lib/curation.js'
+import { controlCuration, decideProposal, publicViewLive, readCuration, tickCuration } from '../lib/curation.js'
 import { designDirections, topicSuggestions } from '../lib/curationTopics.js'
 import { findProducts } from '../lib/productSearch.js'
 import { classifyThemeImages } from '../lib/gemini.js'
@@ -172,13 +172,15 @@ router.post('/studio/aliexpress-search', route(async (req, res) => {
   }
 }))
 // The studio's own work in the background: status, control, decisions on collections, and suggestions for a chosen world.
-router.get('/studio/curation', route(async (_req, res) => { res.set('Cache-Control', 'no-store').json(publicView(await readCuration())) }))
-router.post('/studio/curation/run', route(async (_req, res) => { const tick = await tickCuration({ budgetMs: 45000 }); res.json({ ...publicView(await readCuration()), tick }) }))
-router.post('/studio/curation/proposals/:id', route(async (req, res) => { res.json(publicView(await decideProposal(req.params.id, req.body || {}))) }))
-router.post('/studio/curation/:action', route(async (req, res) => { res.json(publicView(await controlCuration(req.params.action, req.body || {}))) }))
+router.get('/studio/curation', route(async (_req, res) => { res.set('Cache-Control', 'no-store').json(await publicViewLive(await readCuration())) }))
+router.post('/studio/curation/run', route(async (_req, res) => { const tick = await tickCuration({ budgetMs: 45000 }); res.json({ ...(await publicViewLive(await readCuration())), tick }) }))
+router.post('/studio/curation/proposals/:id', route(async (req, res) => { res.json(await publicViewLive(await decideProposal(req.params.id, req.body || {}))) }))
+router.post('/studio/curation/:action', route(async (req, res) => { res.json(await publicViewLive(await controlCuration(req.params.action, req.body || {}))) }))
 router.get('/studio/directions', route(async (req, res) => {
   const q = (k) => String(req.query[k] || '').slice(0, 80)
-  res.json({ topics: topicSuggestions({ world: q('world'), age: q('age'), gender: q('gender') }).slice(0, 40), directions: designDirections({ world: q('world'), topic: q('topic') }) })
+  const topics = topicSuggestions({ world: q('world'), age: q('age'), gender: q('gender') }).slice(0, 40)
+  const directions = designDirections({ world: q('world'), topic: q('topic'), age: q('age'), gender: q('gender') })
+  res.json({ topics, directions, directionsTopic: directions[0]?.topic || q('topic') })
 }))
 router.post('/studio/names', route(async (req, res) => { res.json(await withStudioUsage(getAdmin(),'names',null,()=>suggestNames(req.body))) }))
 router.get("/studio/builder", route(async (_req, res) => {

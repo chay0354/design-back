@@ -114,6 +114,7 @@ const ENGLISH_NOUNS = VOCAB.filter((v) => v.noun).flatMap((v) => v.en)
 const OFF_TOPIC = /\b(bicycle|bike|cycling|motorcycle|car|auto|nail|manicure|necklace|earrings?|bracelet|jewelry|dress|shirt|skirt|shoes?|swimsuit|aquarium light|led strip|flashlight|headlamp|mold|mould|beads|sewing pattern|eyelash|phone|iphone|case|cable|charger|fishing|tattoo|wig|hair extension|dog|cat|aquarium|tool kit|drill bit)\b/i
 const LAMP_NOUN = /\b(lamp|lamps|light|lights|lighting|pendant|lampshade|lampshades|chandelier|sconce)\b/i
 const RAW_RATTAN = /\b(rattan|wicker)\b.*\b(roll|rolls|coil|webbing|cane|reed|rope|cord|strip|strips|sheet)\b|\b(roll|rolls|coil|webbing|cane|reed|rope|cord)\b.*\b(rattan|wicker)\b/i
+export const LAMP_PARTS = /\b(prisms?|suncatchers?|sun catchers?|chandelier parts?|lamp parts?|lighting parts?|lighting accessories|pull chain|extender|crystal beads?|bead pendants?|replacement|spare parts?|craft suppl(?:y|ies)|making supplies|ornaments?|edison bulb|filament.*bulb|light bulbs?|lamp cover)\b/i
 
 const clean = (w) => w.replace(/^["״“”'(]+|["״“”),.!?:;]+$/g, '')
 
@@ -126,6 +127,7 @@ export function translateQuery(query, extra = {}) {
   const en = []
   const nouns = []
   const required = []
+  const requiredHe = []
   const unknown = []
   for (const w of words) {
     if (/^[a-z0-9-]+$/i.test(w)) {
@@ -133,7 +135,10 @@ export function translateQuery(query, extra = {}) {
       en.push(low)
       const known = VOCAB.find((v) => v.en.includes(low))
       if (ENGLISH_NOUNS.includes(low)) nouns.push(VOCAB.find((v) => v.noun && v.en.includes(low)).en)
-      else if (!known?.soft && /[a-z]{3}/.test(low)) required.push(known?.en || [low])
+      else if (!known?.soft && /[a-z]{3}/.test(low)) {
+        required.push(known?.en || [low])
+        requiredHe.push(low)
+      }
       continue
     }
     const added = extra[w]?.filter?.((x) => typeof x === 'string' && x.trim())
@@ -145,11 +150,14 @@ export function translateQuery(query, extra = {}) {
     // "מנורת פרחים": a second noun describes the first one, so the result carries both.
     en.push(hit.en[0])
     if (hit.noun) nouns.push(hit.en)
-    else if (!hit.soft) required.push(hit.en)
+    else if (!hit.soft) {
+      required.push(hit.en)
+      requiredHe.push(w)
+    }
   }
   // "ceiling lamp" reads better than "lamp ceiling" for the search engine.
   const keywords = [...en.filter((w) => !ENGLISH_NOUNS.includes(w) || (w === 'pendant' && nouns.length)), ...en.filter((w) => ENGLISH_NOUNS.includes(w) && !(w === 'pendant' && nouns.length))]
-  return { keywords: [...new Set(keywords)].join(' '), nouns, required, unknown }
+  return { keywords: [...new Set(keywords)].join(' '), nouns, required, requiredHe, unknown }
 }
 
 /** Other ways sellers write the same thing ("linen chandelier"), so one narrow wording does not hide the real results. */
@@ -163,6 +171,19 @@ export function searchPhrases(t, max = 3) {
   return [...new Set(out.filter(Boolean))]
 }
 
+/** Relaxed phrases dropping one qualifier at a time, used only when full-match searches returned nothing. */
+export function relaxedPhrases(t, max = 2) {
+  if (!t.required || t.required.length < 2) return []
+  const noun = t.nouns[0]?.[0] || ''
+  const out = []
+  for (let drop = t.required.length - 1; drop >= 0 && out.length < max; drop -= 1) {
+    const kept = t.required.filter((_, i) => i !== drop).map((g) => g[0])
+    const phrase = [...new Set([...kept, noun].filter(Boolean))].join(' ')
+    if (phrase && phrase !== t.keywords) out.push(phrase)
+  }
+  return [...new Set(out)]
+}
+
 const bounded = (w) => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i')
 /** How one title answers the query: does it carry the product itself, and which qualifiers are missing. */
 export function matchTitle(title, t) {
@@ -170,10 +191,14 @@ export function matchTitle(title, t) {
   const has = (w) => bounded(w).test(text)
   const asksLamp = t.nouns.some((g) => g.includes('lamp'))
   const rawMaterial = asksLamp && RAW_RATTAN.test(text) && !LAMP_NOUN.test(text)
-  const nounOk = t.nouns.every((g) => g.some(has)) && !rawMaterial
-  const missing = t.required.filter((g) => !g.some(has)).map((g) => g[0])
+  const lampPart = asksLamp && LAMP_PARTS.test(text) && !LAMP_PARTS.test(String(t.keywords || ''))
+  const nounOk = t.nouns.every((g) => g.some(has)) && !rawMaterial && !lampPart
+  const missingIdx = []
+  t.required.forEach((g, idx) => { if (!g.some(has)) missingIdx.push(idx) })
+  const missing = missingIdx.map((idx) => t.required[idx][0])
+  const missingHe = missingIdx.map((idx) => t.requiredHe?.[idx] || t.required[idx][0])
   const score = t.keywords.split(' ').filter(Boolean).filter(has).length + (t.required.length - missing.length) * 2
-  return { nounOk, missing, score }
+  return { nounOk, missing, missingHe, score }
 }
 export const isOffTopic = (title, query = '') => OFF_TOPIC.test(String(title || '').replace(/\b(race|racing) car\b|\bcar (rug|print|poster|lamp|wall)\b/gi, '')) && !OFF_TOPIC.test(String(query || ''))
 
@@ -190,5 +215,5 @@ export function rankResults(products, query, translated = translateQuery(query))
   scored.sort((a, b) => a.missing.length - b.missing.length || b.score - a.score || (Number(b.p.purchases) || 0) - (Number(a.p.purchases) || 0))
   const full = scored.filter((x) => !x.missing.length)
   if (full.length) return full.map((x) => x.p)
-  return scored.filter((x) => x.missing.length === 1 && t.required.length > 1).map((x) => ({ ...x.p, partial: x.missing }))
+  return scored.filter((x) => x.missing.length === 1 && t.required.length > 1).map((x) => ({ ...x.p, partial: x.missing, partialHe: x.missingHe }))
 }

@@ -1,6 +1,6 @@
 import { searchAliexpressProducts } from './affiliate/aliexpress.js'
 import { geminiConfigured, geminiJson } from './gemini.js'
-import { rankResults, searchPhrases, translateQuery } from './searchRelevance.js'
+import { rankResults, relaxedPhrases, searchPhrases, translateQuery } from './searchRelevance.js'
 
 /** Words the vocabulary does not know, translated once. Nothing is dropped quietly: what stays unknown is reported. */
 export async function understandQuery(query, { ai = true } = {}) {
@@ -23,7 +23,7 @@ export async function understandQuery(query, { ai = true } = {}) {
 }
 
 /** One request → several real AliExpress searches, merged and filtered by what was actually asked for. */
-export async function findProducts(query, { minRating = 0, translated, search = searchAliexpressProducts, phrases = 3 } = {}) {
+export async function findProducts(query, { minRating = 0, translated, search = searchAliexpressProducts, phrases = 3, allowRelaxed = true } = {}) {
   const t = translated || (await understandQuery(query))
   const list = searchPhrases(t, phrases)
   if (!list.length) return { products: [], searched: '', unknown: t.unknown, found: 0 }
@@ -39,6 +39,20 @@ export async function findProducts(query, { minRating = 0, translated, search = 
     }
     if (rankResults([...seen.values()], query, t).filter((p) => !p.partial).length >= 20) break
   }
+  let ranked = rankResults([...seen.values()], query, t)
+  // If no exact or near match came back at all, try dropping one qualifier so genuine partial matches can be shown and marked.
+  if (!ranked.length && allowRelaxed && t.required?.length > 1) {
+    for (const phrase of relaxedPhrases(t, 2)) {
+      try {
+        for (const p of await search(phrase, { minRating, pageSize: 50, sort: '' })) if (!seen.has(p.id)) seen.set(p.id, p)
+        answered += 1
+      } catch (err) {
+        failure = err
+      }
+      ranked = rankResults([...seen.values()], query, t)
+      if (ranked.length >= 10) break
+    }
+  }
   if (!answered && failure) throw failure
-  return { products: rankResults([...seen.values()], query, t), searched: list[0], unknown: t.unknown, found: seen.size }
+  return { products: ranked, searched: list[0], unknown: t.unknown, found: seen.size }
 }

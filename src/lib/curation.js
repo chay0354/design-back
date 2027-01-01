@@ -6,10 +6,11 @@ import { geminiConfigured, geminiJson } from './gemini.js'
 import { HttpError } from './http.js'
 import { productKey } from './productInfo.js'
 import { findProducts, understandQuery } from './productSearch.js'
-import { isOffTopic, matchTitle } from './searchRelevance.js'
+import { LAMP_PARTS, isOffTopic, matchTitle } from './searchRelevance.js'
 import { getSetting, mutateSetting } from './settings.js'
 import { addStudioItem, studioState } from './studio.js'
 import { fetchAll, getAdmin } from './supabaseAdmin.js'
+import { getScrapingUsage } from '../scraperFetch.js'
 
 /**
  * The studio's own work in the background (Prelaunch 08). A run lives in the database, not in an open page: every few
@@ -69,8 +70,25 @@ export function slotQueries(slot, { motifs, style, age }) {
 // The studio sells original ideas: products that carry somebody else's characters or brands are not offered.
 const BRANDS = /\b(disney|marvel|avengers|spider-?man|batman|superman|pokemon|pikachu|hello kitty|sanrio|barbie|frozen elsa|elsa|minnie|mickey|paw patrol|peppa|bluey|harry potter|naruto|one piece|star wars|stitch|cocomelon|lego|nike|adidas|jordan|gucci|chanel|louis vuitton|nba|fifa|messi|ronaldo|roblox|minecraft|fortnite)\b/i
 const JUNK = /\b(replacement|spare part|repair|wholesale|dropshipping|diy diamond|diamond painting|cross stitch|pattern pdf|digital download|sticker sheet|notebook|scrapbook|cake topper|cupcake|party favor|halloween|christmas|xmas|toilet|bath mat|door ?mat|car mat|mouse pad|placemat|yoga)\b/i
+const NON_KIDS_ROOM = /\b(kitchen|bathroom|restroom|fridge|refrigerator|backsplash|stove|oven|laundry|garage|patio|wedding party|banquet|bar sign|cafe bar|office desk)\b/i
+const KIDS_HINT = /\b(kids?|nursery|baby|babies|children|child|toddler|playroom)\b/i
 const sameText = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 const imageId = (url) => String(url || '').match(/\/([A-Za-z0-9]{20,})\.(?:jpe?g|png|webp|avif)/)?.[1] || ''
+
+const ratingPct = (r) => {
+  const n = parseFloat(r)
+  if (!Number.isFinite(n) || n <= 0) return 0
+  return /%/.test(String(r)) || n > 5 ? n : n * 20
+}
+const priceNum = (p) => {
+  const raw = String(p?.price || '')
+  const n = parseFloat(raw.replace(/,/g, ''))
+  if (!Number.isFinite(n) || n <= 0) return 0
+  const cur = String(p?.currency || raw).toUpperCase()
+  if (cur.includes('USD') || raw.includes('$')) return n * 3.7
+  if (cur.includes('EUR') || raw.includes('€')) return n * 4.0
+  return n
+}
 
 /** Everything that identifies an item the studio already knows, under any address, listing or search. */
 export function knownMarks(items) {
@@ -92,28 +110,48 @@ export function featuresOf(item, review = {}) {
     ...words(review.themeTags || f.sugThemes).map((x) => `נושא|${x}`),
   ])
 }
-/** Approvals and rejections → a weight per feature. This is ranking and filtering, not model training. */
+/** Approvals and rejections (including rejection reasons) → weights, price caps, quality bars and rules for the next run. */
 export function learn(items, reviews = {}) {
   const weight = {}
+  const colorNo = {}
+  const priceCap = {}
+  const qualityBar = {}
   const liked = []
   const disliked = []
   for (const i of items) {
     const r = reviews[i.id]
     if (r?.status !== 'approved' && r?.status !== 'rejected') continue
     const sign = r.status === 'approved' ? 1 : -1
+    const category = r.category || i.facts?.sugCategory || ''
+    const reason = String(r.reason || '').trim()
     for (const f of featuresOf(i, r)) {
       const w = (weight[f] ||= { yes: 0, no: 0 })
       if (sign > 0) w.yes += 1
-      else w.no += 1
+      else {
+        const extra = (reason === 'צבע' && f.startsWith('צבע|')) || (reason === 'לא בסגנון' && !f.startsWith('צבע|') && !f.startsWith('נושא|')) || (reason === 'לא רלוונטי' && f.startsWith('נושא|')) ? 2 : 1
+        w.no += extra
+        if (reason === 'צבע' && f.startsWith('צבע|')) colorNo[f] = (colorNo[f] || 0) + 1
+      }
     }
-    ;(sign > 0 ? liked : disliked).push([i.title, r.reason].filter(Boolean).join(' – '))
+    if (sign < 0 && reason === 'מחיר' && category) {
+      const pr = priceNum(i)
+      if (pr > 0) priceCap[category] = Math.min(priceCap[category] ?? Infinity, Math.round(pr * 0.85))
+    }
+    if (sign < 0 && reason === 'איכות' && category) qualityBar[category] = { minRating: 93, minPurchases: 15 }
+    const summary = [i.title, category, i.price, reason && `סיבה: ${reason}`].filter(Boolean).join(' · ')
+    ;(sign > 0 ? liked : disliked).push(summary)
   }
+  const rules = [
+    ...Object.entries(priceCap).map(([cat, cap]) => `Maximum price for ${cat}: ${cap} ILS (higher prices were rejected for price).`),
+    ...Object.keys(qualityBar).map((cat) => `Extra strict quality required for ${cat} (previous items were rejected for quality).`),
+  ]
   const value = (f) => (weight[f] ? (weight[f].yes - weight[f].no) / (weight[f].yes + weight[f].no + 1) : 0)
   return {
-    weight, liked: liked.slice(0, 12), disliked: disliked.slice(0, 12),
+    weight, priceCap, qualityBar, rules, liked: liked.slice(0, 12), disliked: disliked.slice(0, 12),
     score: (features) => features.reduce((n, f) => n + value(f), 0),
-    /** Rejected again and again and never chosen: no longer offered. */
-    blocked: (features) => features.find((f) => MATERIALS.some(([m]) => f.endsWith('|' + m)) && weight[f]?.no >= 4 && weight[f].yes === 0) || '',
+    /** Rejected again and again (or rejected repeatedly for colour) and never chosen: no longer offered. */
+    blocked: (features) =>
+      features.find((f) => (MATERIALS.some(([m]) => f.endsWith('|' + m)) && weight[f]?.no >= 4 && weight[f].yes === 0) || (colorNo[f] >= 2 && (weight[f]?.yes || 0) === 0)) || '',
   }
 }
 
@@ -148,13 +186,17 @@ export async function judge(candidates, slot, ctx, taste, { ask = geminiJson, lo
   const parts = [{ text:
     'You are the senior buyer of Petite Dreams, a premium Israeli kids room design studio (calm, natural, editorial, timeless; never cheap, neon, plastic looking, cluttered or with text/watermark-only products). ' +
     `Choose products for the part "${SLOTS[slot].he}" of this collection: topic "${ctx.topic}", style ${ctx.style}, colours ${SCALE_HE[ctx.scale] || ''}, age ${ctx.age}, for ${ctx.gender}. ${ctx.brief || ''}\n` +
-    (taste.liked.length ? `The studio approved: ${taste.liked.join('; ')}\n` : '') + (taste.disliked.length ? `The studio rejected: ${taste.disliked.join('; ')}\n` : '') +
-    'For EVERY numbered product answer whether it really is this kind of product and fits. Judge the photo, not only the title. Be strict: 7 or more means you would put it in the collection. ' +
+    (taste.liked.length ? `The studio approved: ${taste.liked.join('; ')}\n` : '') +
+    (taste.disliked.length ? `The studio rejected: ${taste.disliked.join('; ')}\n` : '') +
+    (taste.rules?.length ? `Hard rules learned from decisions: ${taste.rules.join(' ')}\n` : '') +
+    'For EVERY numbered product answer whether it really is this kind of product and fits a kids bedroom / nursery. Judge the photo, price and title together. ' +
+    'REJECT (fit <= 3) anything photographed in or meant for a kitchen, stove, countertop, bathroom, office, bar, car or outdoor yard, and any spare part, prism, suncatcher, bare bulb or replacement cover instead of the complete room product. ' +
+    'Be strict: 7 or more means you would put it in the collection. ' +
     'Name: short clear Hebrew, 2-5 words, what it is and what makes it special, no sales words. Colours and materials: Hebrew, only what the photo or title shows.\n' +
     'Answer JSON {"items":[{"i":0,"fit":0-10,"name":"","colors":[],"materials":[],"styles":["Vintage|Nordic|Country|Contemporary"],"tags":[],"why":"short Hebrew reason"}]}' }]
   const images = await Promise.all(candidates.map((p) => load(p.image)))
   candidates.forEach((p, i) => {
-    parts.push({ text: `#${i}: ${p.title}` })
+    parts.push({ text: `#${i}: ${p.title} | price: ${p.price || '?'} ${p.currency || ''} | rating: ${p.rating || 'none'} | orders: ${p.purchases || 0}` })
     if (images[i]) parts.push(images[i])
   })
   const answer = await ask(parts, { timeoutMs: 40000 })
@@ -198,8 +240,9 @@ const live = (concept, slot, ctx) => alive(concept.items[slot], ctx)
 export function nextTask(state, ctx) {
   const full = state.run.added >= state.settings.maxProducts || ctx.pending >= state.settings.maxPending
   const gap = full ? null : nextGap(state, ctx)
-  // Two steps on existing gaps, one on a new collection; when one side has nothing to do, the other continues.
-  if (gap && state.run.steps % 3 !== 2) return gap
+  const waiting = state.proposals.filter((p) => p.status === 'waiting').length
+  // Fill the first open board gap first; when no collections are waiting yet, stay focused on completing the first proposal.
+  if (gap && (state.run.steps === 0 || (waiting > 0 && state.run.steps % 3 !== 2))) return gap
   const next = nextPart(state, ctx, full)
   return next.type === 'idle' && gap ? gap : next
 }
@@ -221,24 +264,58 @@ function nextPart(state, ctx, full) {
   const waiting = state.proposals.filter((p) => p.status === 'waiting').length
   if (waiting >= state.settings.maxCollections) return { type: 'idle', why: 'collections' }
   if (!state.concept) return { type: 'concept' }
+  const present = Object.keys(SLOTS).filter((k) => live(state.concept, k, ctx).length > 0)
+  const missingCore = Object.keys(SLOTS).filter((k) => SLOTS[k].core && !present.includes(k))
   for (const slot of Object.keys(SLOTS)) {
     const tried = state.concept.tried[slot] || 0
-    if (live(state.concept, slot, ctx).length >= SLOTS[slot].want || tried >= slotQueries(slot, state.concept).length) continue
-    // The same kind of thing is not searched endlessly for a part that already has a good answer.
-    if (tried && !SLOTS[slot].core && live(state.concept, slot, ctx).length) continue
-    if (full) return { type: 'idle', why: 'products' }
+    const count = live(state.concept, slot, ctx).length
+    if (count >= SLOTS[slot].want || tried >= slotQueries(slot, state.concept).length) continue
+    // Once a core part already has primary + alternative, or a secondary part has one good match, move on to finish the collection.
+    if (tried && ((SLOTS[slot].core && count >= 2) || (!SLOTS[slot].core && count >= 1))) continue
+    if (full) return !missingCore.length && present.length >= 5 ? { type: 'propose' } : { type: 'idle', why: 'products' }
     return { type: 'slot', concept: state.concept, slot, query: tried }
   }
   return { type: 'propose' }
 }
 
-export const publicView = (state) => {
-  const s = { ...EMPTY, ...state }
-  return {
-    status: s.status, settings: { ...DEFAULTS, ...s.settings }, run: s.run && { ...s.run, lines: undefined, skipped: undefined }, runs: s.runs, proposals: s.proposals, log: s.log.slice(0, 30), blockers: s.blockers,
-    current: s.concept && { topic: s.concept.topic, name: s.concept.name, age: s.concept.age, gender: s.concept.gender, style: s.concept.style },
-    connections: { aliexpress: aliexpressConfigured(), ai: geminiConfigured() },
+let scrapingCache = { at: 0, value: null }
+async function liveScraping() {
+  if (Date.now() - scrapingCache.at < 60000 && scrapingCache.value) return scrapingCache.value
+  try {
+    const value = await getScrapingUsage()
+    scrapingCache = { at: Date.now(), value }
+    return value
+  } catch {
+    return { state: 'unreachable' }
   }
+}
+
+export const publicView = (state, live = null) => {
+  const s = { ...EMPTY, ...state }
+  const connections = {
+    aliexpress: aliexpressConfigured(),
+    ai: geminiConfigured(),
+    ...(live?.scraping ? { scraping: live.scraping } : {}),
+  }
+  const blockers = [...s.blockers]
+  const addBlocker = (code, text) => { if (!blockers.some((b) => b.code === code)) blockers.push({ code, text, at: iso() }) }
+  if (!connections.aliexpress) addBlocker('keys', 'חיבור AliExpress חסר בשרת, ולכן אין איתור מוצרים.')
+  if (!connections.ai) addBlocker('ai_key', 'חיבור AI חסר בשרת: בדיקת התמונות והתיוג האוטומטי אינם פעילים.')
+  const sc = live?.scraping
+  if (sc?.state === 'no_credits') {
+    const cap = sc.max ? ` מתוך ${sc.max}` : ''
+    const renew = sc.renewalDate ? ` (חידוש: ${sc.renewalDate})` : ''
+    addBlocker('scraping_credits', `אין קרדיטים ב־ScrapingBee (נותרו 0${cap}). קריאת דפי ספקים חסומים ובדיקת קישורים מוגבלות עד לחידוש${renew}.`)
+  } else if (sc?.state === 'invalid_key') addBlocker('scraping_key', 'מפתח ScrapingBee אינו תקין בשרת.')
+  else if (sc?.state === 'not_configured') addBlocker('scraping_missing', 'חיבור ScrapingBee אינו מוגדר בשרת.')
+  return {
+    status: s.status, settings: { ...DEFAULTS, ...s.settings }, run: s.run && { ...s.run, lines: undefined, skipped: undefined }, runs: s.runs, proposals: s.proposals, log: s.log.slice(0, 30), blockers,
+    current: s.concept && { topic: s.concept.topic, name: s.concept.name, age: s.concept.age, gender: s.concept.gender, style: s.concept.style },
+    connections,
+  }
+}
+export async function publicViewLive(state) {
+  return publicView(state, { scraping: await liveScraping() })
 }
 const normal = (v) => ({ ...EMPTY, ...v, settings: { ...DEFAULTS, ...(v?.settings || {}) } })
 export const readCuration = async () => normal(await getSetting(KEY))
@@ -312,24 +389,44 @@ async function context() {
 }
 
 const money = (p) => [p.price, p.currency].filter(Boolean).join(' ')
-const good = (p) => p.image && p.price && (!p.rating || parseFloat(p.rating) >= 88)
+const good = (p, opts = {}) => {
+  const price = priceNum(p)
+  if (!p.image || !price) return false
+  if (opts.maxPrice && price > opts.maxPrice) return false
+  const minPurchases = opts.minPurchases ?? 5
+  const minRating = opts.minRating ?? 88
+  const purchases = Number(p.purchases) || 0
+  const pct = ratingPct(p.rating)
+  if (purchases < minPurchases) return false
+  if (pct ? pct < minRating : purchases < Math.max(10, minPurchases)) return false
+  return true
+}
 /** Filters raw results down to what may be offered, best first. Without groups the words were already checked by the search. */
-export function shortlist(found, groups, ctx, { rejected = new Set() } = {}) {
+export function shortlist(found, groups, ctx, { rejected = new Set(), category = '', taste = null } = {}) {
   const t = groups && { keywords: groups.map((g) => g[0]).join(' '), nouns: [groups[0]], required: groups.slice(1), unknown: [] }
+  const isLamp = category === 'מנורה' || Boolean(groups?.[0]?.includes('pendant'))
+  const opts = { ...(taste?.qualityBar?.[category] || {}), ...(taste?.priceCap?.[category] ? { maxPrice: taste.priceCap[category] } : {}) }
   let known = 0
   const seen = new Set()
   const list = []
   for (const p of found) {
-    const m = t && matchTitle(p.title, t)
-    if ((m && (!m.nounOk || m.missing.length || isOffTopic(p.title, t.keywords))) || !good(p) || BRANDS.test(p.title) || JUNK.test(p.title)) continue
     const marks = marksOf({ key: `aliexpress:${p.id}`, url: p.url, title: p.title, images: [p.image] })
     if (marks.some((x) => ctx.marks.has(x) || rejected.has(x))) { known += 1; continue }
+    const m = t && matchTitle(p.title, t)
+    if (
+      (m && (!m.nounOk || m.missing.length || isOffTopic(p.title, t.keywords))) ||
+      !good(p, opts) ||
+      BRANDS.test(p.title) ||
+      JUNK.test(p.title) ||
+      (isLamp && LAMP_PARTS.test(p.title)) ||
+      (NON_KIDS_ROOM.test(p.title) && !KIDS_HINT.test(p.title))
+    ) continue
     if (marks.some((x) => seen.has(x))) continue
     marks.forEach((x) => seen.add(x))
     list.push({ ...p, marks })
   }
   const sales = (p) => Math.log10(1 + (Number(p.purchases) || 0))
-  list.sort((a, b) => sales(b) + (parseFloat(b.rating) || 90) / 20 - sales(a) - (parseFloat(a.rating) || 90) / 20)
+  list.sort((a, b) => sales(b) + (ratingPct(b.rating) || 90) / 20 - sales(a) - (ratingPct(a.rating) || 90) / 20)
   return { list, known }
 }
 
@@ -343,11 +440,11 @@ async function collect({ slot, category, groups, phrase, query, concept, limit, 
     out.found = raw.length
   } else {
     const translated = await understandQuery(query, { ai: askable })
-    const r = await findProducts(query, { search: deps.search, translated })
+    const r = await findProducts(query, { search: deps.search, translated, allowRelaxed: false })
     raw = r.products.filter((p) => !p.partial)
     out.found = r.found
   }
-  const { list, known } = shortlist(raw, phrase ? groups : null, ctx, { rejected: new Set(state.rejectedKeys) })
+  const { list, known } = shortlist(raw, phrase ? groups : null, ctx, { rejected: new Set(state.rejectedKeys), category, taste: ctx.taste })
   out.known = known
   let chosen = []
   const top = list.slice(0, 10)

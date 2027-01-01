@@ -94,6 +94,22 @@ async function loadImage(url, ctx) {
   return fetchPackageImage(resolved)
 }
 
+/** All independent input pictures must be readable before the paid engine is called. */
+export async function loadDesignImages(mode, sourceUrl, refs, ctx, load = loadImage) {
+  const extraUrls = (refs.extra || []).slice(0, mode.startsWith('studio-') || refs.studio===true ? 12 : 4)
+  return Promise.all([
+    mode === 'studio-render' ? loadMoodboard(refs.moodboard, ctx, load) : null,
+    load(sourceUrl, ctx),
+    Promise.all(extraUrls.map(async (url, index) => {
+      try { return await load(url, ctx) }
+      catch (error) {
+        const label=String(refs.labels?.[index]||'').slice(0,200)
+        throw new HttpError(error?.status||502,'לא ניתן לטעון תמונת מוצר '+(label||String(index+1))+'. יש לבדוק את תמונת המקור לפני ההדמיה.')
+      }
+    })),
+  ])
+}
+
 /**
  * Creates one image. mode:
  *   paint            — the base room with this scale's exact wall paint
@@ -133,10 +149,11 @@ export async function generateDesignVariant(input, ctx) {
   }
   if (!process.env.GEMINI_API_KEY) throw new HttpError(503, 'שירות ה-AI (Gemini) לא מוגדר בשרת')
   const studioPrompt=mode==='studio-render' ? 'Photorealistic interior design. Furnish this supplied room with the actual supplied product references. Keep the architecture, centered window and floor; use a 2.40m ceiling, natural Roman shade, camera inside room without doorframe, bed in corner; keep actual dimensions, realistic materials. One painted wall unless designer specifies otherwise. No cornices unless the designer asks for a horizontal moulding on the paint line. Do not invent substitute products; keep locked references exactly.' : mode==='studio-angle' ? STUDIO_ANGLE_PROMPT : ''
-  // Studio V18: the approved moodboard is attached as a real picture. If it cannot be read, nothing is sent (and nothing is charged).
-  const moodboard = mode === 'studio-render' ? await loadMoodboard(refs.moodboard, ctx) : null
   const key = { paint: 'paint', 'covering-replace': 'coveringReplace', 'paint-to-covering': 'paintToCovering', touchup: 'touchup', teaser: 'teaser' }[mode]
   if (!key && !studioPrompt) throw new HttpError(400, 'סוג פעולה לא תקין')
+  // Parallel downloads leave time in the function for the actual inference.
+  // The approved moodboard image must still pass its hash check.
+  const [moodboard, sourceImage, extraImages] = await loadDesignImages(mode,sourceUrl,refs,ctx)
   const colors = (scale?.colors || []).map((c) => `${c.role ? `${c.role}: ` : ''}${c.name} ${c.hex}${c.code ? ` (code ${c.code})` : ''}`).join('; ')
 
   const parts = [{ text: studioPrompt || settings.prompts[key] }]
@@ -157,7 +174,7 @@ export async function generateDesignVariant(input, ctx) {
   if (prompt) parts.push({ text: `Designer's instruction for this edit: ${prompt}` })
   if (fixNote) parts.push({ text: `Correction requested by the designer for this attempt: ${fixNote}` })
 
-  parts.push({ text: mode === 'touchup' ? 'Visualization to correct:' : 'Source image (edit this one):' }, { inlineData: await loadImage(sourceUrl, ctx) })
+  parts.push({ text: mode === 'touchup' ? 'Visualization to correct:' : 'Source image (edit this one):' }, { inlineData: sourceImage })
   if (mode === 'paint' && refs.colorImage) parts.push({ text: 'Exact paint color reference:' }, { inlineData: await loadImage(refs.colorImage, ctx) })
   if ((mode === 'covering-replace' || mode === 'paint-to-covering') && refs.coveringImage) {
     parts.push({ text: 'Real wall covering reference — use exactly this pattern and color:' }, { inlineData: await loadImage(refs.coveringImage, ctx) })
@@ -169,7 +186,7 @@ export async function generateDesignVariant(input, ctx) {
       { inlineData: moodboard },
     )
   }
-  for (const [index,extra] of (refs.extra || []).slice(0, mode.startsWith('studio-') || refs.studio===true ? 12 : 4).entries()) parts.push({ text: 'Additional reference: '+String(refs.labels?.[index]||'').slice(0,350) }, { inlineData: await loadImage(extra, ctx) })
+  for (const [index,extra] of extraImages.entries()) parts.push({ text: 'Additional reference: '+String(refs.labels?.[index]||'').slice(0,350) }, { inlineData: extra })
 
   if(mode==='studio-angle')parts.push({text:'FINAL PRIORITY: '+STUDIO_ANGLE_PROMPT})
 

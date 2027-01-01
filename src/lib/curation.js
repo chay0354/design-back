@@ -52,26 +52,40 @@ export function slotQueries(slot, { motifs, style, age }) {
   const r = STYLE_RULES[style] || STYLE_RULES.Nordic
   const room = age === '11-17' ? 'bedroom' : age === '0-2' ? 'nursery' : 'kids room'
   const [m, m2] = [motifs[0], motifs[1] || motifs[0]]
+  const single = motifs.find((x) => !x.includes(' ')) || m.split(' ')[0]
+  const artMotifs = uniq([...motifs, ...motifs.flatMap((x) => x.split(' ').filter((w) => w.length >= 3 && !/^(animal|room|decor|art|style)$/i.test(w)))])
   const nurseryArt = ['poster', 'print', 'canvas', 'painting', 'wall art', 'picture']
   const rugs = ['rug', 'carpet', 'play mat', 'floor mat']
   return {
-    lamp: [[`${r.lamp[0]} pendant light ${room}`, [LAMP, MATERIAL[r.lamp[0]]]], [`${m} pendant lamp ${room}`, [LAMP, motifs]], [`${r.lamp[1]} pendant lampshade`, [LAMP, MATERIAL[r.lamp[1]]]]],
-    rug: [[`${r.rug} rug ${room}`, [rugs]], [`${m} rug ${room}`, [rugs, motifs]]],
-    art: [[`${m} ${room} wall art print`, [nurseryArt, motifs]], [`${m2} poster ${style === 'Vintage' ? 'vintage' : 'nordic'}`, [nurseryArt, motifs]]],
+    lamp: [
+      [`${r.lamp[0]} pendant lamp bedroom`, [LAMP, MATERIAL[r.lamp[0]]]],
+      [`${r.lamp[1]} pendant light kids bedroom`, [LAMP, MATERIAL[r.lamp[1]]]],
+      [`${single} pendant lamp ${room}`, [LAMP, artMotifs]],
+    ],
+    rug: [
+      [`${r.rug} rug kids bedroom`, [rugs]],
+      [`${single} rug kids room`, [rugs, artMotifs]],
+      [`cotton woven rug ${room}`, [rugs]],
+    ],
+    art: [
+      [`${single} ${room} wall art poster`, [nurseryArt, artMotifs]],
+      [`${m} canvas print kids`, [nurseryArt, artMotifs]],
+      [`${m2} poster ${style === 'Vintage' ? 'vintage' : 'nordic'}`, [nurseryArt, artMotifs]],
+    ],
     shelf: [[`${r.material} wall shelf ${room}`, [['shelf', 'shelves'], MATERIAL[r.material]]], [`wall shelf ${room}`, [['shelf', 'shelves']]]],
     curtain: [[`${r.curtain} curtain ${room}`, [['curtain', 'curtains', 'drapes']]]],
-    cushion: [[`${m} cushion cover ${room}`, [['cushion', 'pillow', 'pillowcase'], motifs]], [`linen cushion cover ${r.rug}`, [['cushion', 'pillow', 'pillowcase']]]],
-    sticker: [[`${m} wall sticker ${room}`, [['sticker', 'stickers', 'decal', 'decals'], motifs]]],
-    toy: [[`${m} plush toy`, [['plush', 'stuffed', 'doll', 'soft toy'], motifs]]],
+    cushion: [[`${m} cushion cover ${room}`, [['cushion', 'pillow', 'pillowcase'], artMotifs]], [`linen cushion cover ${r.rug}`, [['cushion', 'pillow', 'pillowcase']]]],
+    sticker: [[`${m} wall sticker ${room}`, [['sticker', 'stickers', 'decal', 'decals'], artMotifs]]],
+    toy: [[`${m} plush toy`, [['plush', 'stuffed', 'doll', 'soft toy'], artMotifs]]],
     basket: [[`${r.material === 'rattan' ? 'woven' : 'cotton rope'} storage basket ${room}`, [['basket']]]],
   }[slot]
 }
 
 // The studio sells original ideas: products that carry somebody else's characters or brands are not offered.
 const BRANDS = /\b(disney|marvel|avengers|spider-?man|batman|superman|pokemon|pikachu|hello kitty|sanrio|barbie|frozen elsa|elsa|minnie|mickey|paw patrol|peppa|bluey|harry potter|naruto|one piece|star wars|stitch|cocomelon|lego|nike|adidas|jordan|gucci|chanel|louis vuitton|nba|fifa|messi|ronaldo|roblox|minecraft|fortnite)\b/i
-const JUNK = /\b(replacement|spare part|repair|wholesale|dropshipping|diy diamond|diamond painting|cross stitch|pattern pdf|digital download|sticker sheet|notebook|scrapbook|cake topper|cupcake|party favor|halloween|christmas|xmas|toilet|bath mat|door ?mat|car mat|mouse pad|placemat|yoga)\b/i
-const NON_KIDS_ROOM = /\b(kitchen|bathroom|restroom|fridge|refrigerator|backsplash|stove|oven|laundry|garage|patio|wedding party|banquet|bar sign|cafe bar|office desk)\b/i
-const KIDS_HINT = /\b(kids?|nursery|baby|babies|children|child|toddler|playroom)\b/i
+const JUNK = /\b(replacement|spare part|repair|wholesale|dropshipping|diy diamond|diamond painting|cross stitch|pattern pdf|digital download|sticker sheet|notebook|scrapbook|cake topper|cupcake|party favor|halloween|christmas|xmas|toilet|bath mat|door ?mat|car mat|mouse pad|placemat|yoga|fridge|refrigerator|backsplash|stove|oven)\b/i
+const NON_KIDS_ROOM = /\b(kitchen|bathroom|restroom|laundry|garage|patio|wedding party|banquet|bar sign|cafe bar|office desk)\b/i
+const ROOM_HINT = /\b(kids?|nursery|baby|babies|children|child|toddler|playroom|bedroom)\b/i
 const sameText = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 const imageId = (url) => String(url || '').match(/\/([A-Za-z0-9]{20,})\.(?:jpe?g|png|webp|avif)/)?.[1] || ''
 
@@ -419,7 +433,7 @@ export function shortlist(found, groups, ctx, { rejected = new Set(), category =
       BRANDS.test(p.title) ||
       JUNK.test(p.title) ||
       (isLamp && LAMP_PARTS.test(p.title)) ||
-      (NON_KIDS_ROOM.test(p.title) && !KIDS_HINT.test(p.title))
+      (NON_KIDS_ROOM.test(p.title) && !ROOM_HINT.test(p.title))
     ) continue
     if (marks.some((x) => seen.has(x))) continue
     marks.forEach((x) => seen.add(x))

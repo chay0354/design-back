@@ -126,14 +126,33 @@ export function featuresOf(item, review = {}) {
     ...words(review.themeTags || f.sugThemes).map((x) => `נושא|${x}`),
   ])
 }
+/** What a whole collection is, for learning from like / dislike. */
+export function collectionFeatures(p = {}) {
+  return uniq([
+    p.topic && `נושא|${p.topic}`,
+    p.world && `עולם|${p.world}`,
+    p.style && `סגנון|${p.style}`,
+    p.age && `גיל|${p.age}`,
+    p.scale && `סקאלה|${p.scale}`,
+    ...words((p.materials || []).join(',')).map((m) => `חומר|${m}`),
+    ...Object.values(SLOTS).map((s) => p.style && `${s.category}|${p.style}`),
+  ])
+}
 /** Approvals and rejections (including rejection reasons) → weights, price caps, quality bars and rules for the next run. */
-export function learn(items, reviews = {}) {
+export function learn(items, reviews = {}, proposals = []) {
   const weight = {}
   const colorNo = {}
   const priceCap = {}
   const qualityBar = {}
   const liked = []
   const disliked = []
+  const bump = (features, sign, extra = 1) => {
+    for (const f of features) {
+      const w = (weight[f] ||= { yes: 0, no: 0 })
+      if (sign > 0) w.yes += extra
+      else w.no += extra
+    }
+  }
   for (const i of items) {
     const r = reviews[i.id]
     if (r?.status !== 'approved' && r?.status !== 'rejected') continue
@@ -141,13 +160,9 @@ export function learn(items, reviews = {}) {
     const category = r.category || i.facts?.sugCategory || ''
     const reason = String(r.reason || '').trim()
     for (const f of featuresOf(i, r)) {
-      const w = (weight[f] ||= { yes: 0, no: 0 })
-      if (sign > 0) w.yes += 1
-      else {
-        const extra = (reason === 'צבע' && f.startsWith('צבע|')) || (reason === 'לא בסגנון' && !f.startsWith('צבע|') && !f.startsWith('נושא|')) || (reason === 'לא רלוונטי' && f.startsWith('נושא|')) ? 2 : 1
-        w.no += extra
-        if (reason === 'צבע' && f.startsWith('צבע|')) colorNo[f] = (colorNo[f] || 0) + 1
-      }
+      const extra = sign < 0 && ((reason === 'צבע' && f.startsWith('צבע|')) || (reason === 'לא בסגנון' && !f.startsWith('צבע|') && !f.startsWith('נושא|')) || (reason === 'לא רלוונטי' && f.startsWith('נושא|'))) ? 2 : 1
+      bump([f], sign, extra)
+      if (sign < 0 && reason === 'צבע' && f.startsWith('צבע|')) colorNo[f] = (colorNo[f] || 0) + 1
     }
     if (sign < 0 && reason === 'מחיר' && category) {
       const pr = priceNum(i)
@@ -157,6 +172,27 @@ export function learn(items, reviews = {}) {
     const summary = [i.title, category, i.price, reason && `סיבה: ${reason}`].filter(Boolean).join(' · ')
     ;(sign > 0 ? liked : disliked).push(summary)
   }
+  const collectionLiked = []
+  const collectionDisliked = []
+  for (const p of proposals) {
+    if (p.status !== 'approved' && p.status !== 'rejected') continue
+    const sign = p.status === 'approved' ? 1 : -1
+    const reason = String(p.decisions?.[0]?.reason || p.reason || '').trim()
+    for (const f of collectionFeatures(p)) {
+      const extra = sign > 0 ? 2
+        : reason === 'כל הכיוון' && (f.startsWith('נושא|') || f.startsWith('עולם|')) ? 4
+        : reason === 'לא בסגנון' && (f.startsWith('סגנון|') || (p.style && f.endsWith('|' + p.style))) ? 4
+        : reason === 'הצבעים' && f.startsWith('סקאלה|') ? 4
+        : reason === 'לא לגיל' && f.startsWith('גיל|') ? 4
+        : reason === 'המוצרים' ? 1
+        : 2
+      bump([f], sign, extra)
+    }
+    const summary = ['קולקציה', p.name, p.topic, p.style, reason && `סיבה: ${reason}`].filter(Boolean).join(' · ')
+    ;(sign > 0 ? collectionLiked : collectionDisliked).push(summary)
+  }
+  liked.unshift(...collectionLiked)
+  disliked.unshift(...collectionDisliked)
   const rules = [
     ...Object.entries(priceCap).map(([cat, cap]) => `Maximum price for ${cat}: ${cap} ILS (higher prices were rejected for price).`),
     ...Object.keys(qualityBar).map((cat) => `Extra strict quality required for ${cat} (previous items were rejected for quality).`),
@@ -238,13 +274,13 @@ export function chooseConcept(state, boards, taste, taken = new Set()) {
   cells.sort((a, b) => Number(b === first && b.n < 3) - Number(a === first && a.n < 3) || a.n - b.n || a.order - b.order)
   for (const cell of cells) {
     const fit = TOPICS.filter((t) => t.ages.includes(cell.age) && t.genders.includes(cell.gender) && !used.has(`${topicKey(t.world, t.topic)}|${cell.age}`) && !state.blockedTopics.includes(topicKey(t.world, t.topic)) && !openTopics.includes(t.topic) && !taken.has(t.name) && !taken.has(t.nameEn))
-      .map((t, i) => ({ t, v: taste.score([`נושא|${t.topic}`]) * 2 - state.proposals.filter((p) => p.world === t.world).length - t.genders.indexOf(cell.gender) - i / 1000 }))
+      .map((t, i) => ({ t, v: taste.score([`נושא|${t.topic}`, `עולם|${t.world}`]) * 2 - state.proposals.filter((p) => p.world === t.world).length - t.genders.indexOf(cell.gender) - i / 1000 }))
       .sort((a, b) => b.v - a.v)
     if (!fit.length) continue
     const { t } = fit[0]
     // Among the directions of the topic, the style that is liked and least used so far.
     const uses = (style) => state.proposals.filter((p) => p.style === style).length
-    const direction = designDirections(t).map((d, i) => ({ d, v: taste.score(['lamp', 'rug'].map((k) => `${SLOTS[k].category}|${d.style}`)) - uses(d.style) * 0.5 - i * 0.6 })).sort((a, b) => b.v - a.v)[0].d
+    const direction = designDirections(t).map((d, i) => ({ d, v: taste.score([`סגנון|${d.style}`, `סקאלה|${d.scale}`, ...(d.materials || []).map((m) => `חומר|${m}`), ...['lamp', 'rug'].map((k) => `${SLOTS[k].category}|${d.style}`)]) - uses(d.style) * 0.5 - i * 0.6 })).sort((a, b) => b.v - a.v)[0].d
     return { id: randomUUID(), world: t.world, topic: t.topic, motifs: t.motifs, age: cell.age, gender: cell.gender, style: direction.style, scale: direction.scale, wallLayout: direction.wallLayout, materials: direction.materials, story: direction.concept, name: t.name, nameEn: t.nameEn, items: {}, tried: {} }
   }
   return null
@@ -409,10 +445,10 @@ export async function decideProposal(id, { decision, reason = '', name, nameEn }
 }
 
 async function context() {
-  const [studio, builder] = await Promise.all([studioState(), readBuilder(getAdmin())])
+  const [studio, builder, curation] = await Promise.all([studioState(), readBuilder(getAdmin()), readCuration()])
   const reviews = builder.workspace?.reviews || {}
   const items = studio.items.filter((i) => i.kind === 'product')
-  return { items, reviews, boards: builder.workspace?.boards || [], byId: new Map(items.map((i) => [i.id, i])), marks: knownMarks(items), pending: items.filter((i) => (reviews[i.id]?.status || 'pending') === 'pending').length, taste: learn(items, reviews) }
+  return { items, reviews, boards: builder.workspace?.boards || [], byId: new Map(items.map((i) => [i.id, i])), marks: knownMarks(items), pending: items.filter((i) => (reviews[i.id]?.status || 'pending') === 'pending').length, taste: learn(items, reviews, curation.proposals) }
 }
 
 const money = (p) => [p.price, p.currency].filter(Boolean).join(' ')
@@ -706,6 +742,7 @@ export async function tickCuration({ budgetMs = 80000, now = () => Date.now(), d
     while ((!steps || now() - began < budgetMs) && failures < 3) {
       state = await readCuration()
       if (state.status !== 'running' || state.lockToken !== token) break
+      ctx.taste = learn(ctx.items, ctx.reviews, state.proposals)
       const more = await step(state, ctx, tools)
       steps += 1
       if (more) failures = 0

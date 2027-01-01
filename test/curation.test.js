@@ -25,7 +25,7 @@ globalThis.fetch = async (input, init = {}) => {
   rows.set(eq('key'), { ...old, ...body })
   return one(rows.get(eq('key')))
 }
-const { KEY, DEFAULTS, SLOTS, controlCuration, decideProposal, learn, publicView, readCuration, shortlist, slotQueries, tickCuration, knownMarks, cleanSettings } = await import('../src/lib/curation.js')
+const { KEY, DEFAULTS, SLOTS, chooseConcept, controlCuration, decideProposal, learn, publicView, readCuration, shortlist, slotQueries, tickCuration, knownMarks, cleanSettings } = await import('../src/lib/curation.js')
 const { TOPICS, designDirections, topicSuggestions } = await import('../src/lib/curationTopics.js')
 
 // A shop that answers every phrase with titles made of its own words, like a real relevance search, plus noise.
@@ -213,6 +213,31 @@ test('studio-qa fixes: world-only directions, strict data/room filters, reason l
   assert.equal(view.connections.scraping.state, 'no_credits')
   assert.equal(view.connections.scraping.remaining, 0)
   assert.ok(view.blockers.some((b) => b.code === 'scraping_credits' && /ScrapingBee/.test(b.text)))
+})
+
+test('collection like and dislike teach the next collection what she likes', () => {
+  const liked = learn([], {}, [{ status: 'approved', name: 'שורשים', topic: 'טבע וקיימות', world: 'תחביבים ולייף סטייל', style: 'Nordic', age: '6-10', scale: 'fresh-greens', materials: ['עץ בהיר', 'כותנה'] }])
+  const disliked = learn([], {}, [{ status: 'rejected', name: 'שורשים', topic: 'טבע וקיימות', world: 'תחביבים ולייף סטייל', style: 'Nordic', age: '6-10', scale: 'fresh-greens', materials: ['עץ בהיר'], decisions: [{ decision: 'rejected', reason: 'לא בסגנון' }] }])
+  const maybe = learn([], {}, [{ status: 'maybe', name: 'שורשים', topic: 'טבע וקיימות', world: 'תחביבים ולייף סטייל', style: 'Nordic' }])
+  assert.ok(liked.score(['סגנון|Nordic', 'עולם|תחביבים ולייף סטייל']) > 0)
+  assert.ok(disliked.score(['סגנון|Nordic']) < 0)
+  assert.equal(maybe.score(['סגנון|Nordic']), 0)
+  assert.match(liked.liked[0], /שורשים/)
+  assert.match(disliked.disliked[0], /לא בסגנון/)
+
+  const settings = { ...DEFAULTS, ages: ['0-2'], gender: 'girl' }
+  const afterLike = chooseConcept({
+    settings, blockedTopics: [], run: { skipped: [] },
+    proposals: [{ world: 'עולם החיות', topic: 'חיות יער', age: '0-2', status: 'approved', style: 'Nordic' }],
+  }, [], learn([], {}, [{ status: 'approved', topic: 'חיות יער', world: 'עולם החיות', style: 'Nordic', age: '0-2', scale: 'warm-natural', materials: ['עץ בהיר'], name: 'לחישות היער' }]))
+  assert.equal(afterLike.world, 'עולם החיות')
+  assert.equal(afterLike.style, 'Nordic')
+
+  const afterDislike = chooseConcept({
+    settings, blockedTopics: [], run: { skipped: [] },
+    proposals: [{ world: 'עולם החיות', topic: 'חיות יער', age: '0-2', status: 'rejected', style: 'Nordic' }],
+  }, [], learn([], {}, [{ status: 'rejected', topic: 'חיות יער', world: 'עולם החיות', style: 'Nordic', age: '0-2', name: 'לחישות היער', decisions: [{ reason: 'לא בסגנון' }] }]))
+  assert.notEqual(afterDislike.style, 'Nordic')
 })
 
 test('later collections reuse a good library rug when search only finds rugs already in the studio', async () => {

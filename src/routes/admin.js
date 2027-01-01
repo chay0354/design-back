@@ -173,7 +173,7 @@ router.post('/studio/aliexpress-search', route(async (req, res) => {
 }))
 // The studio's own work in the background: status, control, decisions on collections, and suggestions for a chosen world.
 router.get('/studio/curation', route(async (_req, res) => { res.set('Cache-Control', 'no-store').json(await publicViewLive(await readCuration())) }))
-router.post('/studio/curation/run', route(async (_req, res) => { const tick = await tickCuration({ budgetMs: 45000 }); res.json({ ...(await publicViewLive(await readCuration())), tick }) }))
+router.post('/studio/curation/run', route(async (_req, res) => { const tick = await tickCuration({ budgetMs: 70000 }); res.json({ ...(await publicViewLive(await readCuration())), tick }) }))
 router.post('/studio/curation/proposals/:id', route(async (req, res) => { res.json(await publicViewLive(await decideProposal(req.params.id, req.body || {}))) }))
 router.post('/studio/curation/:action', route(async (req, res) => { res.json(await publicViewLive(await controlCuration(req.params.action, req.body || {}))) }))
 router.get('/studio/directions', route(async (req, res) => {

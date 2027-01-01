@@ -255,8 +255,10 @@ export function nextTask(state, ctx) {
   const full = state.run.added >= state.settings.maxProducts || ctx.pending >= state.settings.maxPending
   const gap = full ? null : nextGap(state, ctx)
   const waiting = state.proposals.filter((p) => p.status === 'waiting').length
-  // Fill the first open board gap first; when no collections are waiting yet, stay focused on completing the first proposal.
-  if (gap && (state.run.steps === 0 || (waiting > 0 && state.run.steps % 3 !== 2))) return gap
+  // Always refill holes left by rejections first, and fill the first open board gap on step 0.
+  // Otherwise focus on building up to 3 waiting collections quickly before interleaving old board lines (1 in 4 steps).
+  if (gap?.type === 'refill') return gap
+  if (gap && (state.run.steps === 0 || (waiting >= Math.min(3, state.settings.maxCollections) && state.run.steps % 4 === 3))) return gap
   const next = nextPart(state, ctx, full)
   return next.type === 'idle' && gap ? gap : next
 }
@@ -274,22 +276,31 @@ function nextGap(state, ctx) {
   }
   return null
 }
+function pendingSlots(concept, ctx, max = 3) {
+  const out = []
+  for (const slot of Object.keys(SLOTS)) {
+    const tried = concept.tried[slot] || 0
+    const count = live(concept, slot, ctx).length
+    if (count >= SLOTS[slot].want || tried >= slotQueries(slot, concept).length) continue
+    // Once a core part already has primary + alternative, or a secondary part has one good match, move on to finish the collection.
+    if (tried && ((SLOTS[slot].core && count >= 2) || (!SLOTS[slot].core && count >= 1))) continue
+    out.push({ slot, query: tried })
+    if (out.length >= max) break
+  }
+  return out
+}
 function nextPart(state, ctx, full) {
   const waiting = state.proposals.filter((p) => p.status === 'waiting').length
   if (waiting >= state.settings.maxCollections) return { type: 'idle', why: 'collections' }
   if (!state.concept) return { type: 'concept' }
   const present = Object.keys(SLOTS).filter((k) => live(state.concept, k, ctx).length > 0)
   const missingCore = Object.keys(SLOTS).filter((k) => SLOTS[k].core && !present.includes(k))
-  for (const slot of Object.keys(SLOTS)) {
-    const tried = state.concept.tried[slot] || 0
-    const count = live(state.concept, slot, ctx).length
-    if (count >= SLOTS[slot].want || tried >= slotQueries(slot, state.concept).length) continue
-    // Once a core part already has primary + alternative, or a secondary part has one good match, move on to finish the collection.
-    if (tried && ((SLOTS[slot].core && count >= 2) || (!SLOTS[slot].core && count >= 1))) continue
-    if (full) return !missingCore.length && present.length >= 5 ? { type: 'propose' } : { type: 'idle', why: 'products' }
-    return { type: 'slot', concept: state.concept, slot, query: tried }
-  }
-  return { type: 'propose' }
+  // Once all 3 core slots plus at least 3 secondary slots are filled (6+ categories), propose right away.
+  if (!missingCore.length && present.length >= 6) return { type: 'propose' }
+  const slots = pendingSlots(state.concept, ctx, 1)
+  if (!slots.length) return { type: 'propose' }
+  if (full) return !missingCore.length && present.length >= 5 ? { type: 'propose' } : { type: 'idle', why: 'products' }
+  return { type: 'slot', concept: state.concept, slot: slots[0].slot, query: slots[0].query }
 }
 
 let scrapingCache = { at: 0, value: null }
@@ -444,16 +455,16 @@ export function shortlist(found, groups, ctx, { rejected = new Set(), category =
   return { list, known }
 }
 
-/** Search → filter → look at the photos → tags → the review queue. Returns what happened, in real counts. */
-async function collect({ slot, category, groups, phrase, query, concept, limit, forBoard = '' }, state, ctx, deps) {
-  const out = { ids: [], found: 0, filtered: 0, known: 0, aiCalls: 0, aiFailed: '' }
-  const askable = geminiConfigured() && state.run.aiCalls < state.settings.aiCalls
+/** Pure async I/O stage: search → filter → judge photos → affiliate links (safe to run concurrently across distinct slots). */
+async function prepareCollect({ slot, category, groups, phrase, query, concept, limit }, state, ctx, deps, { askable } = {}) {
+  const out = { chosen: [], links: new Map(), found: 0, filtered: 0, known: 0, aiCalls: 0, aiFailed: '', eyes: false }
+  const canAsk = askable ?? (geminiConfigured() && state.run.aiCalls < state.settings.aiCalls)
   let raw
   if (phrase) {
     raw = await deps.search(phrase, { pageSize: 50, sort: '' })
     out.found = raw.length
   } else {
-    const translated = await understandQuery(query, { ai: askable })
+    const translated = await understandQuery(query, { ai: canAsk })
     const r = await findProducts(query, { search: deps.search, translated, allowRelaxed: false })
     raw = r.products.filter((p) => !p.partial)
     out.found = r.found
@@ -468,7 +479,7 @@ async function collect({ slot, category, groups, phrase, query, concept, limit, 
   let chosen = []
   const top = list.slice(0, 10)
   let eyes = null
-  if (top.length && askable) {
+  if (top.length && canAsk) {
     out.aiCalls = 1
     try { eyes = await deps.judge(top, slot, concept, ctx.taste) } catch (err) { out.aiFailed = err?.message || 'שגיאה' }
   }
@@ -486,15 +497,23 @@ async function collect({ slot, category, groups, phrase, query, concept, limit, 
   if (!eyes) chosen = chosen.filter((x) => Number(x.p.purchases) >= 10)
   chosen = chosen.sort((a, b) => b.v - a.v).slice(0, limit)
   out.filtered = Math.max(0, out.found - known - chosen.length)
-  if (!chosen.length) return out
-  const links = await deps.links(chosen.map((x) => x.p.url)).catch(() => new Map())
-  for (const { p, tags, facts } of chosen) {
-    const link = links.get(p.url) || ''
+  out.eyes = Boolean(eyes)
+  out.chosen = chosen
+  if (chosen.length) out.links = await deps.links(chosen.map((x) => x.p.url)).catch(() => new Map())
+  return out
+}
+
+/** Sequential commit stage: persists deduplicated items into the studio library and updates ctx in lockstep. */
+async function commitCollect({ slot, concept, forBoard = '' }, prep, state, ctx) {
+  const ids = []
+  for (const { p, tags, facts } of prep.chosen) {
+    if (p.marks.some((m) => ctx.marks.has(m))) continue
+    const link = prep.links.get(p.url) || ''
     const item = await addStudioItem({
       kind: 'product', title: tags.name, url: p.url, productKey: `aliexpress:${p.id}`, supplier: 'AliExpress', image: p.image, price: money(p), note: '',
       facts: {
         ...facts, originalTitle: p.title, productRating: p.rating, purchases: p.purchases, currency: p.currency, shipping: 'יש משלוח לישראל (לפי AliExpress)', source: 'AliExpress API · איתור אוטומטי', checkedAt: iso(),
-        sugAge: concept.age || '', sugGender: concept.gender || '', sugTags: tags.tags.join(', '), sugWhy: tags.why || '', sugFor: forBoard || [concept.name, concept.nameEn].filter(Boolean).join(' / '), sugSlot: slot, sugBy: eyes ? 'ai' : 'rules', runId: state.run.id,
+        sugAge: concept.age || '', sugGender: concept.gender || '', sugTags: tags.tags.join(', '), sugWhy: tags.why || '', sugFor: forBoard || [concept.name, concept.nameEn].filter(Boolean).join(' / '), sugSlot: slot, sugBy: prep.eyes ? 'ai' : 'rules', runId: state.run.id,
         ...(link ? { affiliateLink: link } : {}),
       },
     })
@@ -502,9 +521,9 @@ async function collect({ slot, category, groups, phrase, query, concept, limit, 
     ctx.byId.set(item.id, item)
     ctx.items.push(item)
     ctx.pending += 1
-    out.ids.push(item.id)
+    ids.push(item.id)
   }
-  return out
+  return { ids, found: prep.found, filtered: prep.filtered, known: prep.known, aiCalls: prep.aiCalls, aiFailed: prep.aiFailed }
 }
 /** What the library already holds for this topic, by part of the collection (also what an interrupted step left behind). */
 function fromLibrary(concept, ctx) {
@@ -561,40 +580,66 @@ async function step(state, ctx, deps) {
     })
     return true
   }
-  let job
+  // Run up to 3 independent concept slots concurrently (e.g. lamp + rug + art together) to cut collection build time ~3x.
+  const work = []
   if (task.type === 'line') {
     const b = task.board
     const t = TOPICS.find((x) => x.topic === b.topic)
-    job = { slot: lineSlot(task.line), category: task.line.category, query: task.line.name, limit: 2, forBoard: `${b.name} · ${task.line.name}`, concept: { topic: '', motifs: t?.motifs || [], style: b.style || (/וינטג/.test(b.concept) ? 'Vintage' : 'Nordic'), scale: b.scale, age: b.age, gender: b.gender, name: b.name, brief: `The collection is called "${b.name}": ${b.concept}. The exact item wanted: ${task.line.name}.` } }
-  } else {
+    work.push({ task, job: { slot: lineSlot(task.line), category: task.line.category, query: task.line.name, limit: 2, forBoard: `${b.name} · ${task.line.name}`, concept: { topic: '', motifs: t?.motifs || [], style: b.style || (/וינטג/.test(b.concept) ? 'Vintage' : 'Nordic'), scale: b.scale, age: b.age, gender: b.gender, name: b.name, brief: `The collection is called "${b.name}": ${b.concept}. The exact item wanted: ${task.line.name}.` } } })
+  } else if (task.type === 'refill') {
     const [phrase, groups] = slotQueries(task.slot, task.concept)[Math.min(task.query, slotQueries(task.slot, task.concept).length - 1)]
-    job = { slot: task.slot, category: SLOTS[task.slot].category, phrase, groups, concept: task.concept, limit: Math.max(1, SLOTS[task.slot].want - live(task.concept, task.slot, ctx).length) }
+    work.push({ task, job: { slot: task.slot, category: SLOTS[task.slot].category, phrase, groups, concept: task.concept, limit: Math.max(1, SLOTS[task.slot].want - live(task.concept, task.slot, ctx).length) } })
+  } else {
+    const slots = pendingSlots(task.concept, ctx, 3)
+    for (const s of slots) {
+      const qs = slotQueries(s.slot, task.concept)
+      const [phrase, groups] = qs[Math.min(s.query, qs.length - 1)]
+      work.push({ task: { ...task, slot: s.slot, query: s.query }, job: { slot: s.slot, category: SLOTS[s.slot].category, phrase, groups, concept: task.concept, limit: Math.max(1, SLOTS[s.slot].want - live(task.concept, s.slot, ctx).length) } })
+    }
   }
-  let r
-  let failed = ''
-  try { r = await collect(job, state, ctx, deps) } catch (err) { failed = String(err?.message || err).slice(0, 160); r = { ids: [], found: 0, filtered: 0, known: 0, aiCalls: 0, aiFailed: '' } }
+  let aiBudget = geminiConfigured() ? Math.max(0, state.settings.aiCalls - state.run.aiCalls) : 0
+  const prepared = await Promise.all(work.map(async (w) => {
+    const askable = aiBudget > 0
+    if (askable) aiBudget -= 1
+    try {
+      return { ...w, prep: await prepareCollect(w.job, state, ctx, deps, { askable }), failed: '' }
+    } catch (err) {
+      return { ...w, prep: { chosen: [], links: new Map(), found: 0, filtered: 0, known: 0, aiCalls: 0, aiFailed: '', eyes: false }, failed: String(err?.message || err).slice(0, 160) }
+    }
+  }))
+  const committed = []
+  let addedInBatch = 0
+  for (const entry of prepared) {
+    const room = Math.max(0, Math.min(state.settings.maxProducts - state.run.added - addedInBatch, state.settings.maxPending - ctx.pending))
+    const cappedPrep = room < entry.prep.chosen.length ? { ...entry.prep, chosen: entry.prep.chosen.slice(0, room) } : entry.prep
+    const r = await commitCollect(entry.job, cappedPrep, state, ctx)
+    addedInBatch += r.ids.length
+    committed.push({ ...entry, r })
+  }
   await save((s) => {
     if (!s.run) return
-    s.run.steps += 1
-    s.run.searches += 1
-    for (const k of ['found', 'filtered', 'known', 'aiCalls']) s.run[k] += r[k]
-    s.run.added += r.ids.length
-    if (job.category === 'מנורה') s.run.lighting += r.ids.length
-    if (failed) block(s, 'aliexpress', `AliExpress לא ענה לחיפוש: ${failed}`)
-    else clear(s, 'aliexpress')
-    if (r.aiFailed) block(s, 'ai', `בדיקת התמונות ב־AI לא זמינה (${r.aiFailed}). בינתיים נכנסים לתור רק מוצרים עם רכישות, לפי שם הספק.`)
-    else if (r.aiCalls) clear(s, 'ai')
-    if (task.type === 'line') s.run.lines.push(task.line.id)
-    const mine = task.type === 'slot' ? s.concept : task.type === 'refill' ? s.proposals.find((p) => p.id === task.concept.id) : null
-    if (mine && mine.id === task.concept.id) {
-      mine.items[task.slot] = uniq([...(mine.items[task.slot] || []), ...r.ids])
-      // A failed search is not a searched one: it is tried again, a limited number of times.
-      if (task.type === 'refill') mine.refills = { ...mine.refills, [task.slot]: (mine.refills?.[task.slot] || 0) + 1 }
-      else if (!failed || (mine.fails = (mine.fails || 0) + 1) > 6) mine.tried[task.slot] = (mine.tried[task.slot] || 0) + 1
+    for (const { task: t, job, r, failed } of committed) {
+      s.run.steps += 1
+      s.run.searches += 1
+      for (const k of ['found', 'filtered', 'known', 'aiCalls']) s.run[k] += r[k]
+      s.run.added += r.ids.length
+      if (job.category === 'מנורה') s.run.lighting += r.ids.length
+      if (failed) block(s, 'aliexpress', `AliExpress לא ענה לחיפוש: ${failed}`)
+      else clear(s, 'aliexpress')
+      if (r.aiFailed) block(s, 'ai', `בדיקת התמונות ב־AI לא זמינה (${r.aiFailed}). בינתיים נכנסים לתור רק מוצרים עם רכישות, לפי שם הספק.`)
+      else if (r.aiCalls) clear(s, 'ai')
+      if (t.type === 'line') s.run.lines.push(t.line.id)
+      const mine = t.type === 'slot' ? s.concept : t.type === 'refill' ? s.proposals.find((p) => p.id === t.concept.id) : null
+      if (mine && mine.id === t.concept.id) {
+        mine.items[t.slot] = uniq([...(mine.items[t.slot] || []), ...r.ids])
+        // A failed search is not a searched one: it is tried again, a limited number of times.
+        if (t.type === 'refill') mine.refills = { ...mine.refills, [t.slot]: (mine.refills?.[t.slot] || 0) + 1 }
+        else if (!failed || (mine.fails = (mine.fails || 0) + 1) > 6) mine.tried[t.slot] = (mine.tried[t.slot] || 0) + 1
+      }
+      if (r.ids.length) note(s, `${SLOTS[job.slot]?.category === job.category ? SLOTS[job.slot].he : job.category}: נוספו ${r.ids.length} לתור (מתוך ${r.found} שנמצאו)${job.forBoard ? ' · להשלמת ' + job.forBoard : ' · ' + (t.concept?.name || '')}.`)
     }
-    if (r.ids.length) note(s, `${SLOTS[job.slot]?.category === job.category ? SLOTS[job.slot].he : job.category}: נוספו ${r.ids.length} לתור (מתוך ${r.found} שנמצאו)${job.forBoard ? ' · להשלמת ' + job.forBoard : ' · ' + (task.concept?.name || '')}.`)
   })
-  return !failed
+  return committed.some((x) => !x.failed)
 }
 
 async function packageNames() {
@@ -604,7 +649,7 @@ async function packageNames() {
   } catch { return [] }
 }
 /** The server's turn: takes the lock, works until the time budget is used, and leaves everything saved. */
-export async function tickCuration({ budgetMs = 65000, now = () => Date.now(), deps = {} } = {}) {
+export async function tickCuration({ budgetMs = 80000, now = () => Date.now(), deps = {} } = {}) {
   const tools = { search: searchAliexpressProducts, links: generateAliexpressLinks, judge, names: packageNames, ...deps }
   const began = now()
   const token = randomUUID()

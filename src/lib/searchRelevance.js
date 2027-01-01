@@ -111,7 +111,7 @@ const VOCAB = [
 const FILLER = /^(של|עם|בצבע|צבע|בסגנון|סגנון|גוון|בגוון|או|גם|את|לי|מחפשת|אני|צריכה|יפה|יפים|יפות|קטן|קטנה|גדול|גדולה|זוג|סט|חבילת|מיני|דקורטיבי|דקורטיבית|ל|ה|ב|מ|ו|[א-ת]?־|·|\d+.*)$/
 const ENGLISH_NOUNS = VOCAB.filter((v) => v.noun).flatMap((v) => v.en)
 // Off-topic product families that best-seller sorting brings in; dropped unless the query asks for them.
-const OFF_TOPIC = /\b(bicycle|bike|cycling|motorcycle|car|auto|nail|manicure|necklace|earrings?|bracelet|jewelry|dress|shirt|skirt|shoes?|swimsuit|aquarium light|led strip|flashlight|headlamp|mold|mould|beads|sewing pattern|eyelash|phone|iphone|case|cable|charger|fishing|tattoo|wig|hair extension|dog|cat|aquarium|tool kit|drill bit)\b/i
+const OFF_TOPIC = /\b(keychain|keyring|switch cover|switch sticker|phone charm|bicycle|bike|cycling|motorcycle|car|auto|nail|manicure|necklace|earrings?|bracelet|jewelry|dress|shirt|skirt|shoes?|swimsuit|aquarium light|led strip|flashlight|headlamp|mold|mould|beads|sewing pattern|eyelash|phone|iphone|case|cable|charger|fishing|tattoo|wig|hair extension|dog|cat|aquarium|tool kit|drill bit)\b/i
 const LAMP_NOUN = /\b(lamp|lamps|light|lights|lighting|pendant|lampshade|lampshades|chandelier|sconce)\b/i
 const RAW_RATTAN = /\b(rattan|wicker)\b.*\b(roll|rolls|coil|webbing|cane|reed|rope|cord|strip|strips|sheet)\b|\b(roll|rolls|coil|webbing|cane|reed|rope|cord)\b.*\b(rattan|wicker)\b/i
 export const LAMP_PARTS = /\b(prisms?|suncatchers?|sun catchers?|chandelier parts?|lamp parts?|lighting parts?|lighting accessories|pull chain|extender|crystal beads?|bead pendants?|replacement|spare parts?|craft suppl(?:y|ies)|making supplies|ornaments?|bulb only|socket only|lampshade only)\b/i

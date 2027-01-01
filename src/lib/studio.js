@@ -62,8 +62,9 @@ function cleanItem(input, existing = {}) {
 
 export async function addStudioItem(input) {
   return mutate(state => {
-    const canonical = input.productKey || productKey(input.url)
-    const existing = input.kind === 'product' && canonical && state.items.find(i => i.kind === 'product' && (i.productKey === canonical || (!i.facts?.skuId && productKey(i.url) === canonical)))
+    const listing = productKey(input.url)
+    const canonical = input.facts?.skuId && listing ? listing+':'+input.facts.skuId : input.productKey || listing
+    const existing = input.kind === 'product' && canonical && state.items.find(i => i.kind === 'product' && (i.productKey === canonical || (productKey(i.url) === listing && (i.facts?.skuId||'')===(input.facts?.skuId||''))))
     if (existing) {
       const nonempty = Object.fromEntries(Object.entries(input).filter(([k,v]) => typeof v !== 'string' || v.trim()))
       delete nonempty.facts

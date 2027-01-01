@@ -19,7 +19,7 @@ import { cleanProductImage } from '../lib/productImageClean.js'
 import { productVariants, variantAffiliateLink, suggestProductTags } from '../lib/productVariants.js'
 import { processProductImage, pickBestImage } from '../lib/productImageProcess.js'
 import { prepareStudioItems, prepareStudioItem } from '../lib/studioPrepare.js'
-import { controlCuration, decideProposal, publicViewLive, readCuration, tickCuration } from '../lib/curation.js'
+import { controlCuration, decideProposal, pilotCuration, publicViewLive, readCuration, tickCuration } from '../lib/curation.js'
 import { designDirections, topicSuggestions } from '../lib/curationTopics.js'
 import { findProducts } from '../lib/productSearch.js'
 import { classifyThemeImages } from '../lib/gemini.js'
@@ -173,6 +173,7 @@ router.post('/studio/aliexpress-search', route(async (req, res) => {
 }))
 // The studio's own work in the background: status, control, decisions on collections, and suggestions for a chosen world.
 router.get('/studio/curation', route(async (_req, res) => { res.set('Cache-Control', 'no-store').json(await publicViewLive(await readCuration())) }))
+router.post('/studio/curation/pilot', route(async (req,res)=>{res.json(await pilotCuration(req.body||{}))}))
 router.post('/studio/curation/run', route(async (_req, res) => { const tick = await tickCuration({ budgetMs: 70000 }); res.json({ ...(await publicViewLive(await readCuration())), tick }) }))
 router.post('/studio/curation/proposals/:id', route(async (req, res) => { res.json(await publicViewLive(await decideProposal(req.params.id, req.body || {}))) }))
 router.post('/studio/curation/:action', route(async (req, res) => { res.json(await publicViewLive(await controlCuration(req.params.action, req.body || {}))) }))
@@ -1059,7 +1060,7 @@ router.post(
     const produce = () => generateDesignVariant(
       {
         kind: body.kind,
-        sourceUrl: requireString(body.sourceUrl, 'sourceUrl', { max: 2000 }),
+        sourceUrl: body.mode==='studio-render' && body.sourceUrl==='' ? '' : requireString(body.sourceUrl, 'sourceUrl', { max: 2000 }),
         themeName: String(body.themeName || '').slice(0, 120),
         themeNote: String(body.themeNote || '').slice(0, 1000),
         scale: body.scale,

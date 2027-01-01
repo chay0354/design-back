@@ -36,7 +36,7 @@ const shop = async (phrase) => {
   const product = (title, purchases = 50) => ({ id: String((id += 1)), title, image: `https://ae01.alicdn.com/kf/S${String(id).padStart(30, 'a')}.jpg`, url: `https://www.aliexpress.com/item/${id}.html`, price: '89.90', currency: 'ILS', rating: '96.1%', purchases: String(purchases), shop: '' })
   return [product(`${phrase} A natural ${id}`), product(`${phrase} B soft ${id}`), product(`${phrase} C Disney Frozen Elsa`), product('Car Phone Holder Magnetic', 90000), product(`${phrase} D`, 2)]
 }
-const deps = { ready: true, search: shop, links: async (urls) => new Map(urls.map((u) => [u, 'https://s.click.aliexpress.com/e/' + u.slice(-9, -5)])), names: async () => [] }
+const deps = { ready: true, visualReady:true, judge:async (items,slot,ctx)=>new Map(items.map((p,i)=>[i,{fit:9,photoVerified:true,relevant:true,imageKind:'product',name:SLOTS[slot].he,colors:['שמנת'],materials:['כותנה'],styles:[ctx.style],ages:[ctx.age],aesthetics:[],tags:ctx.topic?[ctx.topic]:[],why:'תמונת דגם לבדיקה'}])), skus:async id=>[{skuId:id+'1',name:'model',image:`https://ae01.alicdn.com/kf/S${String(id).padStart(30,'a')}.jpg`,size:'40 cm',price:'89.90',currency:'ILS',available:true,deliveryIsrael:true}],search: shop, links: async (urls) => new Map(urls.map((u) => [u, 'https://s.click.aliexpress.com/e/' + u.slice(-9, -5)])), names: async () => [] }
 const studio = () => rows.get('studio')?.value.items || []
 const reset = () => { rows.clear(); calls = [] }
 const setBuilder = (workspace) => rows.set('studio_builder_v1', { key: 'studio_builder_v1', value: { revision: 'r1', workspace: { version: 1, boards: [], reviews: {}, searches: [], ...workspace } } })
@@ -44,7 +44,7 @@ const setBuilder = (workspace) => rows.set('studio_builder_v1', { key: 'studio_b
 test('08-29/30/31: a run with no page open fills the product queue (with lighting) and builds whole collections', async () => {
   reset()
   assert.equal((await tickCuration({ deps })).skipped, 'idle')
-  await controlCuration('start', { hours: 3, maxCollections: 2 })
+  await controlCuration('start', { hours: 3, maxCollections: 2, aiCalls:200, confirmVisualCost:true })
   for (let i = 0; i < 12; i += 1) await tickCuration({ deps, budgetMs: 400 })
   const s = await readCuration()
   assert.equal(s.status, 'running')
@@ -76,7 +76,8 @@ test('08-27/32: a rejected product does not come back from another listing, and 
   assert.ok(after.rejectedKeys.includes(bad.productKey))
   const again = { id: '777', title: bad.facts.originalTitle, image: bad.image + '?x=1', url: 'https://he.aliexpress.com/item/777.html', price: '5', currency: 'ILS', rating: '99%', purchases: '9' }
   const found = shortlist([again], [['shelf']], { marks: new Set() }, { rejected: new Set(after.rejectedKeys) })
-  assert.deepEqual([found.list.length, found.known], [0, 1])
+  assert.deepEqual([found.list.length, found.known], [1, 0])
+  assert.ok(after.rejectedKeys.includes(bad.productKey))
   const refilled = after.proposals.find((x) => x.id === p.id)
   assert.ok(refilled.items.shelf.some((x) => !p.items.shelf.includes(x)))
   setBuilder({ reviews: {} })
@@ -133,19 +134,19 @@ test('08-03: a shop that does not answer is a visible block, never made-up produ
 test('08-07: open lines of a collection in work are filled first and keep the name of that collection', async () => {
   reset()
   setBuilder({ boards: [{ id: 'w', name: 'Enchanted Woodland', concept: 'חיות יער, וינטג׳', age: '0-2', gender: 'unisex', scale: 'happy-colorful', pieces: [], options: [], assets: [], plan: [{ id: 'l1', name: 'מנורת שולחן ראטן טבעי', category: 'מנורה' }, { id: 'l2', name: 'מסגרת', category: 'תמונות', supplier: 'IKEA' }] }] })
-  await controlCuration('start')
+  await controlCuration('start',{aiCalls:20,confirmVisualCost:true})
   await tickCuration({ deps, budgetMs: 1 })
   assert.ok(calls[0].includes('rattan') && calls[0].includes('lamp'))
   assert.ok(studio().length && studio().every((i) => i.facts.sugFor.startsWith('Enchanted Woodland')))
   assert.ok(!calls.some((c) => /frame/.test(c)))
 })
 
-test('08-32: decisions change the order, and a material rejected again and again stops being offered', () => {
+test('08-32: decisions change the order, and brand-level negative feedback changes ranking but does not ban a whole material', () => {
   const item = (n, m) => ({ id: n, title: n, facts: { sugCategory: 'מנורה', sugMaterials: m } })
   const items = [item('1', 'מתכת'), item('2', 'מתכת'), item('3', 'מתכת'), item('4', 'מתכת'), item('5', 'ראטן')]
-  const taste = learn(items, { 1: { status: 'rejected' }, 2: { status: 'rejected' }, 3: { status: 'rejected' }, 4: { status: 'rejected' }, 5: { status: 'approved' } })
+  const taste = learn(items, { 1: { status: 'rejected',reason:'לא בשפת Petite Dreams' }, 2: { status: 'rejected',reason:'איכות' }, 3: { status: 'rejected',reason:'לא בסגנון' }, 4: { status: 'rejected',reason:'לא בסגנון' }, 5: { status: 'approved' } })
   assert.ok(taste.score(['מנורה|ראטן']) > 0 && taste.score(['מנורה|מתכת']) < 0)
-  assert.equal(taste.blocked(['מנורה|מתכת']), 'מנורה|מתכת')
+  assert.equal(taste.blocked(['מנורה|מתכת']), '')
   assert.equal(taste.blocked(['שטיח|מתכת']), '')
 })
 
@@ -203,7 +204,7 @@ test('studio-qa fixes: world-only directions, strict data/room filters, reason l
   reset()
   const manyLines = Array.from({ length: 20 }, (_, i) => ({ id: `l${i}`, name: `מנורת בד חדר ילדים ${i}`, category: 'מנורה' }))
   setBuilder({ boards: [{ id: 'ew', name: 'Enchanted Woodland', concept: 'יער', age: '0-2', gender: 'unisex', scale: 'happy-colorful', pieces: [], options: [], assets: [], plan: manyLines }] })
-  await controlCuration('start', { hours: 1, maxProducts: 12, maxCollections: 2 })
+  await controlCuration('start', { hours: 1, maxProducts: 12, maxCollections: 2, aiCalls: 80, confirmVisualCost:true })
   for (let i = 0; i < 12; i += 1) await tickCuration({ deps, budgetMs: 400 })
   const afterRun = await readCuration()
   assert.ok(afterRun.proposals.length >= 1, 'should propose at least one collection despite open board lines')
@@ -250,10 +251,23 @@ test('later collections reuse a good library rug when search only finds rugs alr
     }
     return shop(phrase)
   }
-  await controlCuration('start', { hours: 1, maxCollections: 2 })
+  await controlCuration('start', { hours: 1, maxCollections: 2, aiCalls: 80, confirmVisualCost:true })
   for (let i = 0; i < 16; i += 1) await tickCuration({ deps: { ...deps, search }, budgetMs: 400 })
   const s = await readCuration()
   assert.equal(s.proposals.length, 2)
   for (const p of s.proposals) assert.ok(p.items.rug?.length, p.name)
   assert.ok(s.proposals[1].items.rug.some((id) => s.proposals[0].items.rug.includes(id)))
+})
+
+test('DNA pilot is read-only, uses a maximum of three visual calls, and never approves or adds products', async () => {
+  const { pilotCuration } = await import('../src/lib/curation.js')
+  reset()
+  let judged=0
+  await assert.rejects(pilotCuration({},deps), /לאשר עלות/)
+  const result=await pilotCuration({confirmVisualCost:true},{...deps,judge:async(...args)=>{judged++;return deps.judge(...args)}})
+  assert.equal(result.aiCalls,3)
+  assert.equal(judged,3)
+  assert.equal(result.results.length,3)
+  assert.ok(result.results.every(r=>r.found>0&&r.assessments.length>0))
+  assert.equal(rows.size,0)
 })

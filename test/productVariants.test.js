@@ -43,7 +43,7 @@ test('models come from the SKU API with name, color, size, picture and price', a
   }
   const models = await withFetch(async () => ({ ok: true, json: async () => response }), () => aliexpressSkus('1005'))
   assert.equal(models.length, 2)
-  assert.deepEqual(models[0], { skuId: '12000001', name: 'Sage Green · 30x50cm', color: 'Sage Green', size: '30x50cm', image: 'https://ae-pic-a1.aliexpress-media.com/kf/Sgreen.jpg', price: '42.10', available: null })
+  assert.deepEqual(models[0], { skuId: '12000001', name: 'Sage Green · 30x50cm', color: 'Sage Green', size: '30x50cm', image: 'https://ae-pic-a1.aliexpress-media.com/kf/Sgreen.jpg', price: '42.10', available: null, currency:'', deliveryIsrael:false })
   assert.equal(models[1].name, 'Pink · 45x45cm')
   assert.equal(models[1].price, '39.90')
 })

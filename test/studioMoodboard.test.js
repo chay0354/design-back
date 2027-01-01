@@ -39,3 +39,12 @@ test('a broken product image gives an actionable error before generation', async
   }
   await assert.rejects(loadDesignImages('studio-render','/room.jpg',{moodboard:{url:'/m.jpg',sha256},extra:['/bad.jpg'],labels:['מנורה']},{},fetchImage), /מנורה/)
 })
+
+test('concept Hero requires the approved moodboard and actual item photos but no client room image',async()=>{
+  const bytes=Buffer.from('test moodboard JPEG bytes')
+  const hash=crypto.createHash('sha256').update(bytes).digest('hex')
+  const loaded=[]
+  const read=async (url)=>{loaded.push(url);return {mimeType:'image/jpeg',data:bytes.toString('base64')}}
+  const [m,source,products]=await loadDesignImages('studio-render','',{moodboard:{url:'/m.jpg',sha256:hash},extra:['/product.jpg']},{},read)
+  assert.ok(m);assert.equal(source,null);assert.equal(products.length,1);assert.deepEqual(loaded.sort(),['/m.jpg','/product.jpg'])
+})

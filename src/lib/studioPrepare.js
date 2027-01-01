@@ -24,7 +24,7 @@ const joinUrls = (urls, max = 1200) => {
 }
 
 export function needsPreparing(item) {
-  return item.kind === 'product' && !item.facts?.imageState && String(item.createdAt || '') >= PREPARE_SINCE && Boolean(item.image || /aliexpress\./i.test(item.url || ''))
+  return item.kind === 'product' && !item.facts?.sugBy && !item.facts?.imageState && String(item.createdAt || '') >= PREPARE_SINCE && Boolean(item.image || /aliexpress\./i.test(item.url || ''))
 }
 
 export async function prepareStudioItem(item) {
@@ -35,7 +35,7 @@ export async function prepareStudioItem(item) {
   }
   const all = [...new Set([item.image, ...images].filter((u) => /^https?:\/\//.test(u || '')))]
   if (!all.length) throw new Error('אין תמונת ספק')
-  const best = await pickBestImage(all, { variantImage: item.facts?.variantImage || '' })
+  const best = item.facts?.skuId&&item.facts?.variantImage?item.facts.variantImage:await pickBestImage(all, { variantImage: item.facts?.variantImage || '' })
   const result = await processProductImage(best, { label: [item.title, item.facts?.variantName].filter(Boolean).join(' · ') })
   return updateStudioItem(item.id, {
     image: result.processed,

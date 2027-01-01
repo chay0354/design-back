@@ -99,7 +99,7 @@ export async function loadDesignImages(mode, sourceUrl, refs, ctx, load = loadIm
   const extraUrls = (refs.extra || []).slice(0, mode.startsWith('studio-') || refs.studio===true ? 12 : 4)
   return Promise.all([
     mode === 'studio-render' ? loadMoodboard(refs.moodboard, ctx, load) : null,
-    load(sourceUrl, ctx),
+    mode==='studio-render'&&!sourceUrl ? null : load(sourceUrl, ctx),
     Promise.all(extraUrls.map(async (url, index) => {
       try { return await load(url, ctx) }
       catch (error) {
@@ -148,7 +148,7 @@ export async function generateDesignVariant(input, ctx) {
     return {url:storage.getPublicUrl(path).data.publicUrl,model:'studio-collage'}
   }
   if (!process.env.GEMINI_API_KEY) throw new HttpError(503, 'שירות ה-AI (Gemini) לא מוגדר בשרת')
-  const studioPrompt=mode==='studio-render' ? 'Photorealistic interior design. Furnish this supplied room with the actual supplied product references. Keep the architecture, centered window and floor; use a 2.40m ceiling, natural Roman shade, camera inside room without doorframe, bed in corner; keep actual dimensions, realistic materials. One painted wall unless designer specifies otherwise. No cornices unless the designer asks for a horizontal moulding on the paint line. Do not invent substitute products; keep locked references exactly.' : mode==='studio-angle' ? STUDIO_ANGLE_PROMPT : ''
+  const studioPrompt=mode==='studio-render' ? (!sourceUrl ? 'Photorealistic conceptual catalogue room from the approved moodboard and exact referenced products, not a customer room or architectural plan. Use neutral reference architecture, a centered window, 2.40m studio reference ceiling, natural Roman shade and age-appropriate base furniture. No invented purchasable styling items. Follow wall instructions, palette and actual product dimensions; do not invent substitute products.' : 'Photorealistic interior design. Furnish this supplied room with the actual supplied product references. Keep the architecture, centered window and floor; use a 2.40m ceiling, natural Roman shade, camera inside room without doorframe, bed in corner; keep actual dimensions, realistic materials. One painted wall unless designer specifies otherwise. No cornices unless the designer asks for a horizontal moulding on the paint line. Do not invent substitute products; keep locked references exactly.') : mode==='studio-angle' ? STUDIO_ANGLE_PROMPT : ''
   const key = { paint: 'paint', 'covering-replace': 'coveringReplace', 'paint-to-covering': 'paintToCovering', touchup: 'touchup', teaser: 'teaser' }[mode]
   if (!key && !studioPrompt) throw new HttpError(400, 'סוג פעולה לא תקין')
   // Parallel downloads leave time in the function for the actual inference.
@@ -174,7 +174,7 @@ export async function generateDesignVariant(input, ctx) {
   if (prompt) parts.push({ text: `Designer's instruction for this edit: ${prompt}` })
   if (fixNote) parts.push({ text: `Correction requested by the designer for this attempt: ${fixNote}` })
 
-  parts.push({ text: mode === 'touchup' ? 'Visualization to correct:' : 'Source image (edit this one):' }, { inlineData: sourceImage })
+  if(sourceImage)parts.push({ text: mode === 'touchup' ? 'Visualization to correct:' : 'Source image (edit this one):' }, { inlineData: sourceImage })
   if (mode === 'paint' && refs.colorImage) parts.push({ text: 'Exact paint color reference:' }, { inlineData: await loadImage(refs.colorImage, ctx) })
   if ((mode === 'covering-replace' || mode === 'paint-to-covering') && refs.coveringImage) {
     parts.push({ text: 'Real wall covering reference — use exactly this pattern and color:' }, { inlineData: await loadImage(refs.coveringImage, ctx) })

@@ -53,6 +53,7 @@ export function toOpenAIRequest(body, model) {
     messages.push({ role, content: role === 'assistant' ? content.map((c) => c.text || '').join('\n') : content })
   }
   const request = { model, messages }
+  if (Number.isInteger(body.generationConfig?.maxOutputTokens)) request.max_completion_tokens=body.generationConfig.maxOutputTokens
   if (wantsJson) request.response_format = { type: 'json_object' }
   if (isReasoningModel(model)) request.reasoning_effort = 'low'
   else if (typeof body.generationConfig?.temperature === 'number') request.temperature = body.generationConfig.temperature

@@ -107,7 +107,7 @@ export async function aliexpressSkus(productId) {
       ship_to_country: 'IL',
       target_currency: 'ILS',
       target_language: 'EN',
-      need_deliver_info: 'No',
+      need_deliver_info: 'Yes',
     })
   } catch (err) {
     if (err.code === 'InsufficientPermission' || /permission/i.test(err.message)) return null
@@ -123,7 +123,10 @@ export async function aliexpressSkus(productId) {
     const color = props.find((p) => COLOR.test(p.name))?.value || ''
     const size = props.find((p) => SIZE.test(p.name))?.value || ''
     const price = Object.entries(sku).find(([k, v]) => /sale_price|price/i.test(k) && /^\d+(\.\d+)?$/.test(String(v)))?.[1]
-    const stock = Object.entries(sku).find(([k]) => /stock|available|inventory/i.test(k))?.[1]
+    const stock = sku.available_stock ?? sku.sku_stock ?? sku.stock ?? sku.inventory ?? sku.available
+    const available = stock===undefined||stock===null ? null : stock===true||stock==='true'||Number.isFinite(Number(stock))&&Number(stock)>0 ? true : stock===false||stock==='false'||Number(stock)===0 ? false : null
+    const currency = str(sku.target_sale_price_currency||sku.sale_price_currency||sku.currency||sku.currency_code,8)
+    const deliveryIsrael = (sku.ship_to_country==='IL'||sku.delivery_country==='IL')&&(sku.can_ship===true||sku.can_ship==='true'||sku.deliverable===true||sku.deliverable==='true')
     models.push({
       skuId,
       name: props.map((p) => p.value).join(' · ') || color || size || skuId,
@@ -131,7 +134,7 @@ export async function aliexpressSkus(productId) {
       size,
       image: imagesIn(sku)[0] || '',
       price: price ? str(price, 20) : '',
-      available: stock === undefined ? null : !(stock === false || stock === 0 || stock === '0' || stock === 'false'),
+      available, currency, deliveryIsrael,
     })
   }
   return models.slice(0, 80)
@@ -229,7 +232,7 @@ export async function suggestProductTags({ title = '', variant = '', image = '',
   const parts = [
     {
       text:
-        'You tag products for a kids-room design library. Answer in Hebrew, JSON only: ' +
+        'You tag products for Petite Dreams kids-room design library. Apply timeless, high-end editorial design with controlled motifs; many styles, not only Nordic. Use actual model photo, never infer style, theme, colours, dimensions, use or safety from requested category. Answer in Hebrew, JSON only: ' +
         '{"category": one of the given categories exactly, "styles": [..], "colors": [..], "materials": [..], "tags": [..], "location": [..]}. ' +
         'Colors: the product\'s real colors as plain Hebrew color names. Only what the photo and title show; no guesses.\n' +
         `Categories: ${categories.slice(0, 60).join(', ')}\nTitle: ${str(title, 300)}\nModel: ${str(variant, 120)}`,

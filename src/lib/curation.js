@@ -58,14 +58,14 @@ export function slotQueries(slot, { motifs, style, age }) {
   const rugs = ['rug', 'carpet', 'play mat', 'floor mat']
   return {
     lamp: [
-      [`${r.lamp[0]} pendant lamp bedroom`, [LAMP, MATERIAL[r.lamp[0]]]],
-      [`${r.lamp[1]} pendant light kids bedroom`, [LAMP, MATERIAL[r.lamp[1]]]],
-      [`${single} pendant lamp ${room}`, [LAMP, artMotifs]],
+      [`${r.lamp[0]} pendant lamp`, [LAMP, MATERIAL[r.lamp[0]]]],
+      [`${r.lamp[1]} pendant light bedroom`, [LAMP, MATERIAL[r.lamp[1]]]],
+      [`fabric pendant lamp bedroom`, [LAMP, [...FABRIC, 'rattan', 'wicker', 'wood', 'wooden']]],
     ],
     rug: [
-      [`${r.rug} rug kids bedroom`, [rugs]],
+      [`${r.rug} rug bedroom`, [rugs]],
       [`cotton round rug bedroom`, [rugs]],
-      [`${single} play mat rug kids`, [rugs, artMotifs]],
+      [`kids bedroom carpet rug`, [rugs]],
     ],
     art: [
       [`${single} ${room} wall art poster`, [nurseryArt, artMotifs]],

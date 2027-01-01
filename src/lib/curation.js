@@ -63,9 +63,11 @@ export function slotQueries(slot, { motifs, style, age }) {
       [`fabric pendant lamp bedroom`, [LAMP, [...FABRIC, 'rattan', 'wicker', 'wood', 'wooden']]],
     ],
     rug: [
-      [`${r.rug} rug bedroom`, [rugs]],
-      [`cotton round rug bedroom`, [rugs]],
-      [`kids bedroom carpet rug`, [rugs]],
+      [`${r.rug} rug kids room`, [rugs]],
+      [`round cotton rug nursery`, [rugs]],
+      [`${r.rug} carpet nursery`, [rugs]],
+      [`washable kids rug`, [rugs]],
+      [`soft area rug kids bedroom`, [rugs]],
     ],
     art: [
       [`${single} ${room} wall art poster`, [nurseryArt, artMotifs]],
@@ -525,14 +527,30 @@ async function commitCollect({ slot, concept, forBoard = '' }, prep, state, ctx)
   }
   return { ids, found: prep.found, filtered: prep.filtered, known: prep.known, aiCalls: prep.aiCalls, aiFailed: prep.aiFailed }
 }
+const MOTIF_SLOTS = new Set(['art', 'sticker', 'toy'])
+const libraryQuality = (i) => {
+  const purchases = Number(i.facts?.purchases) || 0
+  const pct = ratingPct(i.facts?.productRating)
+  if (purchases < 5) return false
+  if (pct ? pct < 88 : purchases < 10) return false
+  return true
+}
 /** What the library already holds for this topic, by part of the collection (also what an interrupted step left behind). */
 function fromLibrary(concept, ctx) {
   const items = Object.fromEntries(Object.entries(concept.items).map(([k, ids]) => [k, [...ids]]))
-  for (const i of ctx.items) {
+  const pool = [...ctx.items].sort((a, b) => {
+    const score = (i) => Number(i.facts?.sugAge === concept.age) + Number(i.facts?.sugGender === concept.gender) + Number(String(i.facts?.sugStyles || '').includes(concept.style))
+    return score(b) - score(a)
+  })
+  for (const i of pool) {
     const r = ctx.reviews[i.id]
     const category = r?.category || i.facts?.sugCategory
     const slot = Object.keys(SLOTS).find((k) => SLOTS[k].category === category && (category !== 'אביזרים' || i.facts?.sugSlot === k))
-    if (!slot || r?.status === 'rejected' || !words(r?.themeTags || i.facts?.sugThemes).includes(concept.topic)) continue
+    if (!slot || r?.status === 'rejected') continue
+    const themed = words(r?.themeTags || i.facts?.sugThemes).includes(concept.topic)
+    // Rugs, lamps and other room basics can serve more than one collection; motif pieces stay topic-bound.
+    const reusable = !MOTIF_SLOTS.has(slot) && libraryQuality(i)
+    if (!themed && !reusable) continue
     if ((items[slot] ||= []).length < SLOTS[slot].want && !items[slot].includes(i.id)) items[slot].push(i.id)
   }
   return items

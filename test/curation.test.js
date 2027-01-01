@@ -214,3 +214,21 @@ test('studio-qa fixes: world-only directions, strict data/room filters, reason l
   assert.equal(view.connections.scraping.remaining, 0)
   assert.ok(view.blockers.some((b) => b.code === 'scraping_credits' && /ScrapingBee/.test(b.text)))
 })
+
+test('later collections reuse a good library rug when search only finds rugs already in the studio', async () => {
+  reset()
+  const rugIds = ['9001', '9002']
+  const search = async (phrase) => {
+    calls.push(phrase)
+    if (/rug|carpet/.test(phrase)) {
+      return rugIds.map((id, n) => ({ id, title: `${phrase} round cotton rug ${n}`, image: `https://ae01.alicdn.com/kf/S${String(id).padStart(30, 'a')}.jpg`, url: `https://www.aliexpress.com/item/${id}.html`, price: '89.90', currency: 'ILS', rating: '96.1%', purchases: '50', shop: '' }))
+    }
+    return shop(phrase)
+  }
+  await controlCuration('start', { hours: 1, maxCollections: 2 })
+  for (let i = 0; i < 16; i += 1) await tickCuration({ deps: { ...deps, search }, budgetMs: 400 })
+  const s = await readCuration()
+  assert.equal(s.proposals.length, 2)
+  for (const p of s.proposals) assert.ok(p.items.rug?.length, p.name)
+  assert.ok(s.proposals[1].items.rug.some((id) => s.proposals[0].items.rug.includes(id)))
+})

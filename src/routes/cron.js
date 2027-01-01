@@ -9,6 +9,7 @@ import { checkWatchedProducts, lastFinishedRun, processRun, sendLinkReport, star
 import { getAdmin, unwrap } from '../lib/supabaseAdmin.js'
 import { getSetting, setSetting } from '../lib/settings.js'
 import { studioState } from '../lib/studio.js'
+import { tickCuration } from '../lib/curation.js'
 import { prepareStudioItems } from '../lib/studioPrepare.js'
 import { readBuilder } from '../lib/designBuilder.js'
 import { recommendationReport } from '../lib/studioReport.js'
@@ -79,7 +80,16 @@ router.get(
   }),
 )
 
-/** Daily: catalog photos for products still waiting in the studio review queue. */
+/** Every few minutes: the studio's own work continues (finding products, building collections), with no page open. */
+router.get('/studio-curate', route(async (req, res) => {
+  if (!authorized(req)) {
+    res.status(401).json({ error: 'Unauthorized' })
+    return
+  }
+  res.json(await tickCuration())
+}))
+
+/** Every few minutes: catalog photos for products still waiting in the studio review queue. */
 router.get('/studio-prepare', route(async (req, res) => {
   if (!authorized(req)) {
     res.status(401).json({ error: 'Unauthorized' })

@@ -1,0 +1,540 @@
+import { randomUUID } from 'node:crypto'
+import { aliexpressConfigured, generateAliexpressLinks, searchAliexpressProducts } from './affiliate/aliexpress.js'
+import { AGES, SCALE_HE, STYLE_RULES, TOPICS, designDirections, topicKey } from './curationTopics.js'
+import { readBuilder } from './designBuilder.js'
+import { geminiConfigured, geminiJson } from './gemini.js'
+import { HttpError } from './http.js'
+import { productKey } from './productInfo.js'
+import { findProducts, understandQuery } from './productSearch.js'
+import { isOffTopic, matchTitle } from './searchRelevance.js'
+import { getSetting, mutateSetting } from './settings.js'
+import { addStudioItem, studioState } from './studio.js'
+import { fetchAll, getAdmin } from './supabaseAdmin.js'
+
+/**
+ * The studio's own work in the background (Prelaunch 08). A run lives in the database, not in an open page: every few
+ * minutes the server takes the next steps: what is missing → a real AliExpress search → filter and tags → the review
+ * queue, and from the products that were found, whole collections that wait for a decision.
+ * Only the supplier's own data is stored. Nothing here approves, publishes or buys.
+ */
+export const KEY = 'studio_curation_v2'
+export const DEFAULTS = { hours: 6, recurrence: 'daily', ages: ['0-2', '3-5', '6-10', '11-17'], gender: 'girl', maxProducts: 120, maxPending: 160, maxCollections: 8, aiCalls: 200 }
+const LOCK_MS = 150000
+const DAY = 86400000
+const iso = (t = Date.now()) => new Date(t).toISOString()
+const uniq = (list) => [...new Set(list.filter(Boolean))]
+const EMPTY = { status: 'idle', settings: DEFAULTS, run: null, runs: [], proposals: [], concept: null, blockedTopics: [], rejectedKeys: [], log: [], blockers: [], lockUntil: 0 }
+
+/** Parts of a collection that are looked for. The first three carry it: without them nothing is proposed. */
+export const SLOTS = {
+  lamp: { category: 'מנורה', he: 'מנורה תלויה', want: 3, core: true },
+  rug: { category: 'שטיח', he: 'שטיח', want: 3, core: true },
+  art: { category: 'תמונות', he: 'תמונות קיר', want: 3, core: true },
+  shelf: { category: 'מדף', he: 'מדף קיר', want: 2 },
+  curtain: { category: 'וילון', he: 'וילון', want: 1 },
+  cushion: { category: 'אביזרים', he: 'כרית נוי', want: 1 },
+  sticker: { category: 'אביזרים', he: 'מדבקות קיר', want: 1 },
+  toy: { category: 'אביזרים', he: 'בובה רכה', want: 1 },
+  basket: { category: 'אביזרים', he: 'סל אחסון', want: 1 },
+}
+/** Not sold by the connected source: listed as open, never filled with something that is not it. */
+const OPEN_PARTS = [['ריהוט', 'ריהוט ראשי (ספק מקומי)'], ['מיטה', 'מיטה או עריסה (ספק מקומי)']]
+
+const LAMP = ['pendant', 'chandelier', 'hanging', 'lampshade', 'ceiling light', 'ceiling lamp']
+const FABRIC = ['fabric', 'linen', 'cotton', 'cloth', 'pleated', 'textile', 'lace']
+const MATERIAL = {
+  'floral fabric': [...FABRIC, 'floral', 'flower'], 'pleated fabric': FABRIC, 'cotton fabric': FABRIC, 'linen fabric': FABRIC, 'modern fabric': FABRIC,
+  wooden: ['wood', 'wooden', 'oak', 'beech'], rattan: ['rattan', 'wicker', 'bamboo', 'woven', 'straw'], paper: ['paper', 'rice paper'], modern: ['modern', 'acrylic', 'metal', 'wood', 'wooden', 'nordic'],
+}
+/** Searches for one part of a collection: [words for the shop, groups a title must carry]. Material first, then the motif. */
+export function slotQueries(slot, { motifs, style, age }) {
+  const r = STYLE_RULES[style] || STYLE_RULES.Nordic
+  const room = age === '11-17' ? 'bedroom' : age === '0-2' ? 'nursery' : 'kids room'
+  const [m, m2] = [motifs[0], motifs[1] || motifs[0]]
+  const nurseryArt = ['poster', 'print', 'canvas', 'painting', 'wall art', 'picture']
+  const rugs = ['rug', 'carpet', 'play mat', 'floor mat']
+  return {
+    lamp: [[`${r.lamp[0]} pendant light ${room}`, [LAMP, MATERIAL[r.lamp[0]]]], [`${m} pendant lamp ${room}`, [LAMP, motifs]], [`${r.lamp[1]} pendant lampshade`, [LAMP, MATERIAL[r.lamp[1]]]]],
+    rug: [[`${r.rug} rug ${room}`, [rugs]], [`${m} rug ${room}`, [rugs, motifs]]],
+    art: [[`${m} ${room} wall art print`, [nurseryArt, motifs]], [`${m2} poster ${style === 'Vintage' ? 'vintage' : 'nordic'}`, [nurseryArt, motifs]]],
+    shelf: [[`${r.material} wall shelf ${room}`, [['shelf', 'shelves'], MATERIAL[r.material]]], [`wall shelf ${room}`, [['shelf', 'shelves']]]],
+    curtain: [[`${r.curtain} curtain ${room}`, [['curtain', 'curtains', 'drapes']]]],
+    cushion: [[`${m} cushion cover ${room}`, [['cushion', 'pillow', 'pillowcase'], motifs]], [`linen cushion cover ${r.rug}`, [['cushion', 'pillow', 'pillowcase']]]],
+    sticker: [[`${m} wall sticker ${room}`, [['sticker', 'stickers', 'decal', 'decals'], motifs]]],
+    toy: [[`${m} plush toy`, [['plush', 'stuffed', 'doll', 'soft toy'], motifs]]],
+    basket: [[`${r.material === 'rattan' ? 'woven' : 'cotton rope'} storage basket ${room}`, [['basket']]]],
+  }[slot]
+}
+
+// The studio sells original ideas: products that carry somebody else's characters or brands are not offered.
+const BRANDS = /\b(disney|marvel|avengers|spider-?man|batman|superman|pokemon|pikachu|hello kitty|sanrio|barbie|frozen elsa|elsa|minnie|mickey|paw patrol|peppa|bluey|harry potter|naruto|one piece|star wars|stitch|cocomelon|lego|nike|adidas|jordan|gucci|chanel|louis vuitton|nba|fifa|messi|ronaldo|roblox|minecraft|fortnite)\b/i
+const JUNK = /\b(replacement|spare part|repair|wholesale|dropshipping|diy diamond|diamond painting|cross stitch|pattern pdf|digital download|sticker sheet|notebook|scrapbook|cake topper|cupcake|party favor|halloween|christmas|xmas|toilet|bath mat|door ?mat|car mat|mouse pad|placemat|yoga)\b/i
+const sameText = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+const imageId = (url) => String(url || '').match(/\/([A-Za-z0-9]{20,})\.(?:jpe?g|png|webp|avif)/)?.[1] || ''
+
+/** Everything that identifies an item the studio already knows, under any address, listing or search. */
+export function knownMarks(items) {
+  const marks = new Set()
+  for (const i of items) for (const m of marksOf({ key: i.productKey || productKey(i.url), url: i.url, title: i.facts?.originalTitle, images: [i.image, i.facts?.originalImage, i.facts?.supplierImages?.split('\n')[0]] })) marks.add(m)
+  return marks
+}
+const marksOf = ({ key, url, title, images }) => uniq([key, url && productKey(url), sameText(title).length > 24 && 't:' + sameText(title), ...(images || []).map((u) => imageId(u) && 'i:' + imageId(u))])
+
+const words = (v) => String(v || '').split(/[,،]/).map((x) => x.trim()).filter(Boolean)
+/** What a product is, for learning from decisions: kind × style, material, colour, topic. */
+export function featuresOf(item, review = {}) {
+  const f = item.facts || {}
+  const category = review.category || f.sugCategory || ''
+  return uniq([
+    ...words(review.styleTags || f.sugStyles).map((x) => `${category}|${x}`),
+    ...words(review.materialTags || f.sugMaterials).map((x) => `${category}|${x}`),
+    ...words(review.colorTags || f.sugColors).map((x) => `צבע|${x}`),
+    ...words(review.themeTags || f.sugThemes).map((x) => `נושא|${x}`),
+  ])
+}
+/** Approvals and rejections → a weight per feature. This is ranking and filtering, not model training. */
+export function learn(items, reviews = {}) {
+  const weight = {}
+  const liked = []
+  const disliked = []
+  for (const i of items) {
+    const r = reviews[i.id]
+    if (r?.status !== 'approved' && r?.status !== 'rejected') continue
+    const sign = r.status === 'approved' ? 1 : -1
+    for (const f of featuresOf(i, r)) {
+      const w = (weight[f] ||= { yes: 0, no: 0 })
+      if (sign > 0) w.yes += 1
+      else w.no += 1
+    }
+    ;(sign > 0 ? liked : disliked).push([i.title, r.reason].filter(Boolean).join(' – '))
+  }
+  const value = (f) => (weight[f] ? (weight[f].yes - weight[f].no) / (weight[f].yes + weight[f].no + 1) : 0)
+  return {
+    weight, liked: liked.slice(0, 12), disliked: disliked.slice(0, 12),
+    score: (features) => features.reduce((n, f) => n + value(f), 0),
+    /** Rejected again and again and never chosen: no longer offered. */
+    blocked: (features) => features.find((f) => MATERIALS.some(([m]) => f.endsWith('|' + m)) && weight[f]?.no >= 4 && weight[f].yes === 0) || '',
+  }
+}
+
+const COLOURS = [['לבן', /\bwhite\b/i], ['שמנת', /\b(cream|ivory)\b/i], ['בז׳', /\b(beige|khaki)\b/i], ['חום', /\b(brown|walnut)\b/i], ['ורוד', /\b(pink|blush|rose)\b/i], ['ירוק', /\b(green|sage|olive)\b/i], ['כחול', /\b(blue|navy)\b/i], ['אפור', /\b(gr[ae]y)\b/i], ['צהוב', /\b(yellow|mustard)\b/i], ['שחור', /\bblack\b/i]]
+const MATERIALS = [['ראטן', /\b(rattan|wicker)\b/i], ['במבוק', /\bbamboo\b/i], ['עץ', /\b(wood|wooden|oak|pine|beech)\b/i], ['פשתן', /\blinen\b/i], ['כותנה', /\bcotton\b/i], ['יוטה', /\bjute\b/i], ['בד', /\b(fabric|cloth|canvas)\b/i], ['נייר', /\bpaper\b/i], ['מתכת', /\b(metal|iron)\b/i], ['קטיפה', /\bvelvet\b/i], ['קש', /\b(straw|seagrass)\b/i], ['זכוכית', /\bglass\b/i]]
+const pick = (rows, text) => rows.filter(([, re]) => re.test(text)).map(([he]) => he)
+/** A short Hebrew name and tags from the supplier's title alone: only what the title says. */
+export function plainTags(product, slot, ctx) {
+  const materials = pick(MATERIALS, product.title)
+  const text = product.title.toLowerCase()
+  const carries = ctx.motifs.some((m) => text.includes(m))
+  const round = /\bround\b/i.test(product.title) && slot !== 'art' ? (slot === 'rug' ? 'עגול' : '') : ''
+  return {
+    name: uniq([SLOTS[slot].he, round, materials[0], carries && ctx.topic]).join(' · '),
+    colors: pick(COLOURS, product.title), materials, styles: [], tags: carries ? [ctx.topic] : [], fit: 0,
+  }
+}
+
+async function photo(url) {
+  try {
+    const res = await fetch(/alicdn|aliexpress-media/.test(url) && /\.jpe?g$/i.test(url) ? url + '_350x350.jpg' : url, { signal: AbortSignal.timeout(8000) })
+    if (!res.ok) return null
+    const sharp = (await import('sharp')).default
+    const small = await sharp(Buffer.from(await res.arrayBuffer())).resize({ width: 320, height: 320, fit: 'inside' }).flatten({ background: '#ffffff' }).jpeg({ quality: 72 }).toBuffer()
+    return { inlineData: { mimeType: 'image/jpeg', data: small.toString('base64') } }
+  } catch {
+    return null
+  }
+}
+/** The designer's eye: looks at the real photos and keeps what belongs in this collection. Returns null when no AI answered. */
+export async function judge(candidates, slot, ctx, taste, { ask = geminiJson, load = photo } = {}) {
+  const parts = [{ text:
+    'You are the senior buyer of Petite Dreams, a premium Israeli kids room design studio (calm, natural, editorial, timeless; never cheap, neon, plastic looking, cluttered or with text/watermark-only products). ' +
+    `Choose products for the part "${SLOTS[slot].he}" of this collection: topic "${ctx.topic}", style ${ctx.style}, colours ${SCALE_HE[ctx.scale] || ''}, age ${ctx.age}, for ${ctx.gender}. ${ctx.brief || ''}\n` +
+    (taste.liked.length ? `The studio approved: ${taste.liked.join('; ')}\n` : '') + (taste.disliked.length ? `The studio rejected: ${taste.disliked.join('; ')}\n` : '') +
+    'For EVERY numbered product answer whether it really is this kind of product and fits. Judge the photo, not only the title. Be strict: 7 or more means you would put it in the collection. ' +
+    'Name: short clear Hebrew, 2-5 words, what it is and what makes it special, no sales words. Colours and materials: Hebrew, only what the photo or title shows.\n' +
+    'Answer JSON {"items":[{"i":0,"fit":0-10,"name":"","colors":[],"materials":[],"styles":["Vintage|Nordic|Country|Contemporary"],"tags":[],"why":"short Hebrew reason"}]}' }]
+  const images = await Promise.all(candidates.map((p) => load(p.image)))
+  candidates.forEach((p, i) => {
+    parts.push({ text: `#${i}: ${p.title}` })
+    if (images[i]) parts.push(images[i])
+  })
+  const answer = await ask(parts, { timeoutMs: 40000 })
+  if (!Array.isArray(answer?.items)) return null
+  const list = (v) => (Array.isArray(v) ? uniq(v.map((x) => String(x).trim().slice(0, 30))).slice(0, 5) : [])
+  return new Map(answer.items.filter((x) => candidates[x?.i]).map((x) => [x.i, {
+    fit: Number(x.fit) || 0, name: String(x.name || '').trim().slice(0, 60), colors: list(x.colors), materials: list(x.materials), styles: list(x.styles).filter((s) => STYLE_RULES[s]), tags: list(x.tags), why: String(x.why || '').slice(0, 140),
+  }]))
+}
+
+/** One collection to work on: a topic that was not proposed, rejected or built before, starting with the ages in priority. */
+export function chooseConcept(state, boards, taste, taken = new Set()) {
+  const s = state.settings
+  const used = new Set([...state.proposals.map((p) => `${topicKey(p.world, p.topic)}|${p.age}`), ...(state.run?.skipped || [])])
+  const openTopics = state.proposals.filter((p) => p.status !== 'rejected').map((p) => p.topic)
+  for (const b of boards) if (b.topic) used.add(`${topicKey(b.world || '', b.topic)}|${b.age}`)
+  const genders = ['girl', 'boy', 'unisex']
+  const main = genders.includes(s.gender) ? s.gender : 'girl'
+  // How many collections each age and audience already has: the first three go to the priority, then the emptiest first.
+  const count = (age, gender) => [...boards, ...state.proposals.filter((p) => p.status !== 'rejected' && !boards.some((b) => b.id === p.id))].filter((x) => x.age === age && x.gender === gender).length
+  const cells = s.ages.flatMap((age, i) => uniq([main, ...genders]).map((gender, j) => ({ age, gender, order: i * 3 + j, n: count(age, gender) })))
+  const first = cells[0]
+  cells.sort((a, b) => Number(b === first && b.n < 3) - Number(a === first && a.n < 3) || a.n - b.n || a.order - b.order)
+  for (const cell of cells) {
+    const fit = TOPICS.filter((t) => t.ages.includes(cell.age) && t.genders.includes(cell.gender) && !used.has(`${topicKey(t.world, t.topic)}|${cell.age}`) && !state.blockedTopics.includes(topicKey(t.world, t.topic)) && !openTopics.includes(t.topic) && !taken.has(t.name) && !taken.has(t.nameEn))
+      .map((t, i) => ({ t, v: taste.score([`נושא|${t.topic}`]) * 2 - state.proposals.filter((p) => p.world === t.world).length - t.genders.indexOf(cell.gender) - i / 1000 }))
+      .sort((a, b) => b.v - a.v)
+    if (!fit.length) continue
+    const { t } = fit[0]
+    // Among the directions of the topic, the style that is liked and least used so far.
+    const uses = (style) => state.proposals.filter((p) => p.style === style).length
+    const direction = designDirections(t).map((d, i) => ({ d, v: taste.score(['lamp', 'rug'].map((k) => `${SLOTS[k].category}|${d.style}`)) - uses(d.style) * 0.5 - i * 0.6 })).sort((a, b) => b.v - a.v)[0].d
+    return { id: randomUUID(), world: t.world, topic: t.topic, motifs: t.motifs, age: cell.age, gender: cell.gender, style: direction.style, scale: direction.scale, wallLayout: direction.wallLayout, materials: direction.materials, story: direction.concept, name: t.name, nameEn: t.nameEn, items: {}, tried: {} }
+  }
+  return null
+}
+
+const alive = (ids, ctx) => (ids || []).filter((id) => ctx.byId.has(id) && ctx.reviews[id]?.status !== 'rejected')
+const live = (concept, slot, ctx) => alive(concept.items[slot], ctx)
+/** Next piece of work: gaps in collections the studio already works on, holes that rejections left, then a new collection. */
+export function nextTask(state, ctx) {
+  const full = state.run.added >= state.settings.maxProducts || ctx.pending >= state.settings.maxPending
+  const gap = full ? null : nextGap(state, ctx)
+  // Two steps on existing gaps, one on a new collection; when one side has nothing to do, the other continues.
+  if (gap && state.run.steps % 3 !== 2) return gap
+  const next = nextPart(state, ctx, full)
+  return next.type === 'idle' && gap ? gap : next
+}
+function nextGap(state, ctx) {
+  const run = state.run
+  for (const b of ctx.boards) {
+    if (b.draft || /QA|לא לפרסום/.test(b.name)) continue
+    const line = (b.plan || []).find((x) => !x.productId && !x.alt && !/IKEA|נירלט|Nalla|איקאה/i.test(x.supplier || '') && !['צבע קיר', 'מיטה', 'ריהוט'].includes(x.category) && !run.lines.includes(x.id))
+    if (line) return { type: 'line', board: b, line }
+  }
+  for (const p of state.proposals) {
+    if (p.status !== 'waiting' && p.status !== 'maybe') continue
+    const slot = Object.keys(p.items).find((k) => !live(p, k, ctx).length && (p.refills?.[k] || 0) < 2)
+    if (slot) return { type: 'refill', concept: p, slot, query: p.refills?.[slot] || 0 }
+  }
+  return null
+}
+function nextPart(state, ctx, full) {
+  const waiting = state.proposals.filter((p) => p.status === 'waiting').length
+  if (waiting >= state.settings.maxCollections) return { type: 'idle', why: 'collections' }
+  if (!state.concept) return { type: 'concept' }
+  for (const slot of Object.keys(SLOTS)) {
+    const tried = state.concept.tried[slot] || 0
+    if (live(state.concept, slot, ctx).length >= SLOTS[slot].want || tried >= slotQueries(slot, state.concept).length) continue
+    // The same kind of thing is not searched endlessly for a part that already has a good answer.
+    if (tried && !SLOTS[slot].core && live(state.concept, slot, ctx).length) continue
+    if (full) return { type: 'idle', why: 'products' }
+    return { type: 'slot', concept: state.concept, slot, query: tried }
+  }
+  return { type: 'propose' }
+}
+
+export const publicView = (state) => {
+  const s = { ...EMPTY, ...state }
+  return {
+    status: s.status, settings: { ...DEFAULTS, ...s.settings }, run: s.run && { ...s.run, lines: undefined, skipped: undefined }, runs: s.runs, proposals: s.proposals, log: s.log.slice(0, 30), blockers: s.blockers,
+    current: s.concept && { topic: s.concept.topic, name: s.concept.name, age: s.concept.age, gender: s.concept.gender, style: s.concept.style },
+    connections: { aliexpress: aliexpressConfigured(), ai: geminiConfigured() },
+  }
+}
+const normal = (v) => ({ ...EMPTY, ...v, settings: { ...DEFAULTS, ...(v?.settings || {}) } })
+export const readCuration = async () => normal(await getSetting(KEY))
+const save = (change) => mutateSetting(KEY, (v) => {
+  const s = normal(v)
+  change(s)
+  s.log = s.log.slice(0, 80)
+  return s
+})
+const note = (s, text) => { if (s.log[0]?.text !== text) s.log.unshift({ at: iso(), text }) }
+const block = (s, code, text) => { s.blockers = [...s.blockers.filter((b) => b.code !== code), { code, text, at: iso() }] }
+const clear = (s, code) => { s.blockers = s.blockers.filter((b) => b.code !== code) }
+const newRun = (settings, by, now) => ({ id: randomUUID(), by, startedAt: iso(now), endsAt: iso(now + settings.hours * 3600000), steps: 0, ticks: 0, searches: 0, found: 0, filtered: 0, known: 0, added: 0, lighting: 0, collections: 0, aiCalls: 0, lastTickAt: null, lines: [], skipped: [] })
+const endRun = (s, why) => {
+  if (!s.run) return
+  const { lines, skipped, ...rest } = s.run
+  s.runs = [{ ...rest, endedAt: iso(), why }, ...s.runs].slice(0, 20)
+  note(s, `הריצה הסתיימה (${why}): ${rest.added} מוצרים נוספו, מהם ${rest.lighting} גופי תאורה, ו־${rest.collections} קולקציות לאישור.`)
+}
+
+export function cleanSettings(input = {}, current = DEFAULTS) {
+  const int = (v, min, max, old) => (v === undefined ? old : Number.isInteger(v) && v >= min && v <= max ? v : (() => { throw new HttpError(400, 'הגדרות הריצה לא תקינות') })())
+  const out = { ...current }
+  out.hours = int(input.hours, 1, 24, current.hours)
+  out.maxProducts = int(input.maxProducts, 5, 400, current.maxProducts)
+  out.maxPending = int(input.maxPending, 10, 500, current.maxPending)
+  out.maxCollections = int(input.maxCollections, 1, 30, current.maxCollections)
+  out.aiCalls = int(input.aiCalls, 0, 1000, current.aiCalls)
+  if (input.recurrence !== undefined) { if (!['once', 'daily'].includes(input.recurrence)) throw new HttpError(400, 'תדירות לא תקינה'); out.recurrence = input.recurrence }
+  if (input.gender !== undefined) { if (!['girl', 'boy', 'unisex'].includes(input.gender)) throw new HttpError(400, 'עדיפות לא תקינה'); out.gender = input.gender }
+  if (input.ages !== undefined) { const ages = uniq(Array.isArray(input.ages) ? input.ages : []).filter((a) => AGES.includes(a)); if (!ages.length) throw new HttpError(400, 'יש לבחור גיל אחד לפחות'); out.ages = ages }
+  return out
+}
+export async function controlCuration(action, input = {}) {
+  return save((s) => {
+    if (action === 'settings') s.settings = cleanSettings(input, s.settings)
+    else if (action === 'start') {
+      s.settings = cleanSettings(input, s.settings)
+      if (s.status === 'running') return
+      if (s.status === 'paused' && s.run && Date.parse(s.run.endsAt) > Date.now()) { s.status = 'running'; note(s, 'הריצה חודשה.'); return }
+      s.run = newRun(s.settings, 'studio', Date.now())
+      s.status = 'running'
+      note(s, `התחילה ריצה של ${s.settings.hours} שעות.`)
+    } else if (action === 'pause') { if (s.status === 'running') { s.status = 'paused'; note(s, 'הריצה הושהתה.') } }
+    else if (action === 'stop') { if (s.status === 'running' || s.status === 'paused') { endRun(s, 'נעצרה בסטודיו'); s.status = 'stopped' } }
+    else throw new HttpError(400, 'פעולה לא מוכרת')
+  })
+}
+const DECISIONS = ['approved', 'maybe', 'rejected', 'waiting']
+/** A decision about a whole collection. Its products keep their own decisions. */
+export async function decideProposal(id, { decision, reason = '', name, nameEn } = {}) {
+  if (!DECISIONS.includes(decision)) throw new HttpError(400, 'החלטה לא תקינה')
+  return save((s) => {
+    const p = s.proposals.find((x) => x.id === id)
+    if (!p) throw new HttpError(404, 'ההצעה לא נמצאה')
+    if (typeof name === 'string' && name.trim()) p.name = name.trim().slice(0, 80)
+    if (typeof nameEn === 'string' && nameEn.trim()) p.nameEn = nameEn.trim().slice(0, 80)
+    p.decisions = [{ at: iso(), decision, ...(reason ? { reason: String(reason).slice(0, 120) } : {}) }, ...(p.decisions || [])].slice(0, 10)
+    p.status = decision
+    const key = topicKey(p.world, p.topic)
+    s.blockedTopics = s.blockedTopics.filter((k) => k !== key)
+    if (decision === 'rejected' && reason === 'כל הכיוון') s.blockedTopics.push(key)
+  })
+}
+
+async function context() {
+  const [studio, builder] = await Promise.all([studioState(), readBuilder(getAdmin())])
+  const reviews = builder.workspace?.reviews || {}
+  const items = studio.items.filter((i) => i.kind === 'product')
+  return { items, reviews, boards: builder.workspace?.boards || [], byId: new Map(items.map((i) => [i.id, i])), marks: knownMarks(items), pending: items.filter((i) => (reviews[i.id]?.status || 'pending') === 'pending').length, taste: learn(items, reviews) }
+}
+
+const money = (p) => [p.price, p.currency].filter(Boolean).join(' ')
+const good = (p) => p.image && p.price && (!p.rating || parseFloat(p.rating) >= 88)
+/** Filters raw results down to what may be offered, best first. Without groups the words were already checked by the search. */
+export function shortlist(found, groups, ctx, { rejected = new Set() } = {}) {
+  const t = groups && { keywords: groups.map((g) => g[0]).join(' '), nouns: [groups[0]], required: groups.slice(1), unknown: [] }
+  let known = 0
+  const seen = new Set()
+  const list = []
+  for (const p of found) {
+    const m = t && matchTitle(p.title, t)
+    if ((m && (!m.nounOk || m.missing.length || isOffTopic(p.title, t.keywords))) || !good(p) || BRANDS.test(p.title) || JUNK.test(p.title)) continue
+    const marks = marksOf({ key: `aliexpress:${p.id}`, url: p.url, title: p.title, images: [p.image] })
+    if (marks.some((x) => ctx.marks.has(x) || rejected.has(x))) { known += 1; continue }
+    if (marks.some((x) => seen.has(x))) continue
+    marks.forEach((x) => seen.add(x))
+    list.push({ ...p, marks })
+  }
+  const sales = (p) => Math.log10(1 + (Number(p.purchases) || 0))
+  list.sort((a, b) => sales(b) + (parseFloat(b.rating) || 90) / 20 - sales(a) - (parseFloat(a.rating) || 90) / 20)
+  return { list, known }
+}
+
+/** Search → filter → look at the photos → tags → the review queue. Returns what happened, in real counts. */
+async function collect({ slot, category, groups, phrase, query, concept, limit, forBoard = '' }, state, ctx, deps) {
+  const out = { ids: [], found: 0, filtered: 0, known: 0, aiCalls: 0, aiFailed: '' }
+  const askable = geminiConfigured() && state.run.aiCalls < state.settings.aiCalls
+  let raw
+  if (phrase) {
+    raw = await deps.search(phrase, { pageSize: 50, sort: '' })
+    out.found = raw.length
+  } else {
+    const translated = await understandQuery(query, { ai: askable })
+    const r = await findProducts(query, { search: deps.search, translated })
+    raw = r.products.filter((p) => !p.partial)
+    out.found = r.found
+  }
+  const { list, known } = shortlist(raw, phrase ? groups : null, ctx, { rejected: new Set(state.rejectedKeys) })
+  out.known = known
+  let chosen = []
+  const top = list.slice(0, 10)
+  let eyes = null
+  if (top.length && askable) {
+    out.aiCalls = 1
+    try { eyes = await deps.judge(top, slot, concept, ctx.taste) } catch (err) { out.aiFailed = err?.message || 'שגיאה' }
+  }
+  for (const [i, p] of top.entries()) {
+    const plain = plainTags(p, slot, concept)
+    const seen = eyes?.get(i)
+    if (eyes && !(seen?.fit >= 7)) continue
+    const tags = seen ? { ...seen, name: seen.name || plain.name, materials: seen.materials.length ? seen.materials : plain.materials, colors: seen.colors.length ? seen.colors : plain.colors } : plain
+    const facts = { sugCategory: category, sugStyles: (tags.styles.length ? tags.styles : [concept.style]).join(', '), sugMaterials: tags.materials.join(', '), sugColors: tags.colors.join(', '), sugThemes: concept.topic || '' }
+    const features = featuresOf({ facts })
+    if (ctx.taste.blocked(features)) continue
+    chosen.push({ p, tags, facts, v: tags.fit + ctx.taste.score(features) * 2 - i * 0.05 })
+  }
+  // Without the AI's eye only products many people bought are trusted enough to be offered.
+  if (!eyes) chosen = chosen.filter((x) => Number(x.p.purchases) >= 10)
+  chosen = chosen.sort((a, b) => b.v - a.v).slice(0, limit)
+  out.filtered = Math.max(0, out.found - known - chosen.length)
+  if (!chosen.length) return out
+  const links = await deps.links(chosen.map((x) => x.p.url)).catch(() => new Map())
+  for (const { p, tags, facts } of chosen) {
+    const link = links.get(p.url) || ''
+    const item = await addStudioItem({
+      kind: 'product', title: tags.name, url: p.url, productKey: `aliexpress:${p.id}`, supplier: 'AliExpress', image: p.image, price: money(p), note: '',
+      facts: {
+        ...facts, originalTitle: p.title, productRating: p.rating, purchases: p.purchases, currency: p.currency, shipping: 'יש משלוח לישראל (לפי AliExpress)', source: 'AliExpress API · איתור אוטומטי', checkedAt: iso(),
+        sugAge: concept.age || '', sugGender: concept.gender || '', sugTags: tags.tags.join(', '), sugWhy: tags.why || '', sugFor: forBoard || [concept.name, concept.nameEn].filter(Boolean).join(' / '), sugSlot: slot, sugBy: eyes ? 'ai' : 'rules', runId: state.run.id,
+        ...(link ? { affiliateLink: link } : {}),
+      },
+    })
+    p.marks.forEach((m) => ctx.marks.add(m))
+    ctx.byId.set(item.id, item)
+    ctx.items.push(item)
+    ctx.pending += 1
+    out.ids.push(item.id)
+  }
+  return out
+}
+/** What the library already holds for this topic, by part of the collection (also what an interrupted step left behind). */
+function fromLibrary(concept, ctx) {
+  const items = Object.fromEntries(Object.entries(concept.items).map(([k, ids]) => [k, [...ids]]))
+  for (const i of ctx.items) {
+    const r = ctx.reviews[i.id]
+    const category = r?.category || i.facts?.sugCategory
+    const slot = Object.keys(SLOTS).find((k) => SLOTS[k].category === category && (category !== 'אביזרים' || i.facts?.sugSlot === k))
+    if (!slot || r?.status === 'rejected' || !words(r?.themeTags || i.facts?.sugThemes).includes(concept.topic)) continue
+    if ((items[slot] ||= []).length < SLOTS[slot].want && !items[slot].includes(i.id)) items[slot].push(i.id)
+  }
+  return items
+}
+const SLOT_OF = { מנורה: 'lamp', שטיח: 'rug', תמונות: 'art', מדף: 'shelf', וילון: 'curtain' }
+const lineSlot = (line) => SLOT_OF[line.category] || (/מדבק/.test(line.name) ? 'sticker' : /סל/.test(line.name) ? 'basket' : /כרית/.test(line.name) ? 'cushion' : 'toy')
+
+/** One unit of work on the newest state. Every result is saved before the next one starts, so a cut run loses nothing. */
+async function step(state, ctx, deps) {
+  const task = nextTask(state, ctx)
+  if (task.type === 'idle') {
+    await save((s) => {
+      const text = task.why === 'products' ? 'תור המוצרים מלא: האיתור ימשיך אחרי שיתקבלו החלטות.' : 'תור הקולקציות מלא: הצעות חדשות יוכנו אחרי שיתקבלו החלטות.'
+      note(s, text)
+    })
+    return false
+  }
+  if (task.type === 'concept') {
+    const taken = new Set(ctx.boards.flatMap((b) => [b.name, b.nameEn]).concat(await deps.names()).filter(Boolean))
+    const concept = chooseConcept(state, ctx.boards, ctx.taste, taken)
+    if (!concept) { await save((s) => note(s, 'כל הנושאים שמתאימים לגילאים שנבחרו כבר הוצעו.')); return false }
+    // Products the studio already has for this topic take their place first: nothing approved is asked about again.
+    concept.items = fromLibrary(concept, ctx)
+    await save((s) => { s.concept = concept; note(s, `מתחיל קולקציה: ${concept.topic} · ${concept.age} · ${STYLE_RULES[concept.style].he}.`) })
+    return true
+  }
+  if (task.type === 'propose') {
+    const c = { ...state.concept, items: fromLibrary(state.concept, ctx) }
+    const items = Object.fromEntries(Object.keys(SLOTS).map((k) => [k, live(c, k, ctx)]).filter(([, ids]) => ids.length))
+    const missingCore = Object.keys(SLOTS).filter((k) => SLOTS[k].core && !items[k])
+    const ready = !missingCore.length && Object.keys(items).length >= 5
+    await save((s) => {
+      s.concept = null
+      if (!ready) {
+        s.run?.skipped.push(`${topicKey(c.world, c.topic)}|${c.age}`)
+        note(s, `הקולקציה ״${c.topic}״ לא הוצעה: לא נמצאו מספיק מוצרים טובים (${missingCore.map((k) => SLOTS[k].he).join(', ') || 'פחות מחמישה סוגי פריטים'}). המוצרים שנמצאו נשארו בתור.`)
+        return
+      }
+      const { tried, motifs, ...rest } = c
+      s.proposals.unshift({ ...rest, motifs, items, status: 'waiting', at: iso(), missing: [...Object.keys(SLOTS).filter((k) => !items[k]).map((k) => ({ category: SLOTS[k].category, name: SLOTS[k].he })), ...OPEN_PARTS.map(([category, name]) => ({ category, name }))] })
+      // Old rejected proposals stay as identities, so they are not proposed again; only the details go.
+      s.proposals = s.proposals.map((p, i) => (i > 60 && p.status === 'rejected' ? { id: p.id, world: p.world, topic: p.topic, age: p.age, gender: p.gender, style: p.style, name: p.name, nameEn: p.nameEn, status: p.status, at: p.at, items: {}, missing: [] } : p))
+      if (s.run) s.run.collections += 1
+      note(s, `קולקציה חדשה לאישור: ${c.name} / ${c.nameEn} (${Object.values(items).flat().length} מוצרים).`)
+    })
+    return true
+  }
+  let job
+  if (task.type === 'line') {
+    const b = task.board
+    const t = TOPICS.find((x) => x.topic === b.topic)
+    job = { slot: lineSlot(task.line), category: task.line.category, query: task.line.name, limit: 2, forBoard: `${b.name} · ${task.line.name}`, concept: { topic: '', motifs: t?.motifs || [], style: b.style || (/וינטג/.test(b.concept) ? 'Vintage' : 'Nordic'), scale: b.scale, age: b.age, gender: b.gender, name: b.name, brief: `The collection is called "${b.name}": ${b.concept}. The exact item wanted: ${task.line.name}.` } }
+  } else {
+    const [phrase, groups] = slotQueries(task.slot, task.concept)[Math.min(task.query, slotQueries(task.slot, task.concept).length - 1)]
+    job = { slot: task.slot, category: SLOTS[task.slot].category, phrase, groups, concept: task.concept, limit: Math.max(1, SLOTS[task.slot].want - live(task.concept, task.slot, ctx).length) }
+  }
+  let r
+  let failed = ''
+  try { r = await collect(job, state, ctx, deps) } catch (err) { failed = String(err?.message || err).slice(0, 160); r = { ids: [], found: 0, filtered: 0, known: 0, aiCalls: 0, aiFailed: '' } }
+  await save((s) => {
+    if (!s.run) return
+    s.run.steps += 1
+    s.run.searches += 1
+    for (const k of ['found', 'filtered', 'known', 'aiCalls']) s.run[k] += r[k]
+    s.run.added += r.ids.length
+    if (job.category === 'מנורה') s.run.lighting += r.ids.length
+    if (failed) block(s, 'aliexpress', `AliExpress לא ענה לחיפוש: ${failed}`)
+    else clear(s, 'aliexpress')
+    if (r.aiFailed) block(s, 'ai', `בדיקת התמונות ב־AI לא זמינה (${r.aiFailed}). בינתיים נכנסים לתור רק מוצרים עם רכישות, לפי שם הספק.`)
+    else if (r.aiCalls) clear(s, 'ai')
+    if (task.type === 'line') s.run.lines.push(task.line.id)
+    const mine = task.type === 'slot' ? s.concept : task.type === 'refill' ? s.proposals.find((p) => p.id === task.concept.id) : null
+    if (mine && mine.id === task.concept.id) {
+      mine.items[task.slot] = uniq([...(mine.items[task.slot] || []), ...r.ids])
+      // A failed search is not a searched one: it is tried again, a limited number of times.
+      if (task.type === 'refill') mine.refills = { ...mine.refills, [task.slot]: (mine.refills?.[task.slot] || 0) + 1 }
+      else if (!failed || (mine.fails = (mine.fails || 0) + 1) > 6) mine.tried[task.slot] = (mine.tried[task.slot] || 0) + 1
+    }
+    if (r.ids.length) note(s, `${SLOTS[job.slot]?.category === job.category ? SLOTS[job.slot].he : job.category}: נוספו ${r.ids.length} לתור (מתוך ${r.found} שנמצאו)${job.forBoard ? ' · להשלמת ' + job.forBoard : ' · ' + (task.concept?.name || '')}.`)
+  })
+  return !failed
+}
+
+async function packageNames() {
+  try {
+    const rows = await fetchAll('app_packages', (q) => q.select('id, name:data->>name, nameEn:data->>nameEn'))
+    return rows.flatMap((r) => [r.name, r.nameEn])
+  } catch { return [] }
+}
+/** The server's turn: takes the lock, works until the time budget is used, and leaves everything saved. */
+export async function tickCuration({ budgetMs = 65000, now = () => Date.now(), deps = {} } = {}) {
+  const tools = { search: searchAliexpressProducts, links: generateAliexpressLinks, judge, names: packageNames, ...deps }
+  const began = now()
+  const token = randomUUID()
+  let skip = ''
+  let state = await readCuration()
+  const due = (s) => s.settings.recurrence === 'daily' && s.status === 'done' && s.run && began - Date.parse(s.run.startedAt) >= DAY - 600000
+  if (state.status !== 'running' && !due(state)) return { skipped: state.status }
+  state = await save((s) => {
+    skip = ''
+    if (due(s)) { s.run = newRun(s.settings, 'schedule', began); s.status = 'running'; note(s, `התחילה הריצה היומית (${s.settings.hours} שעות).`) }
+    if (s.status !== 'running') { skip = s.status; return }
+    if (s.lockUntil > began) { skip = 'locked'; return }
+    if (Date.parse(s.run.endsAt) <= began) { endRun(s, 'הסתיים הזמן שנקבע'); s.status = 'done'; skip = 'done'; return }
+    if (!tools.ready && !aliexpressConfigured()) { block(s, 'keys', 'חיפוש AliExpress חסום: חסרים מפתחות ה־API בשרת.'); skip = 'blocked'; return }
+    clear(s, 'keys')
+    if (!geminiConfigured()) block(s, 'ai', 'אין מפתח AI בשרת: המוצרים מסוננים ומתויגים לפי נתוני הספק בלבד.')
+    s.lockUntil = began + LOCK_MS
+    s.lockToken = token
+    s.run.ticks += 1
+    s.run.lastTickAt = iso(began)
+  })
+  if (skip) return { skipped: skip }
+  let steps = 0
+  let failures = 0
+  try {
+    const ctx = await context()
+    // What was rejected stays known even if the card is deleted later; restoring a card clears it.
+    const no = ctx.items.filter((i) => ctx.reviews[i.id]?.status === 'rejected')
+    const yes = knownMarks(ctx.items.filter((i) => ctx.reviews[i.id]?.status !== 'rejected'))
+    await save((s) => {
+      s.rejectedKeys = uniq([...s.rejectedKeys, ...knownMarks(no)]).filter((k) => !yes.has(k)).slice(-4000)
+      // A proposal that already is a board was approved on another device.
+      for (const p of s.proposals) if (p.status === 'waiting' && ctx.boards.some((b) => b.id === p.id)) p.status = 'approved'
+    })
+    // A step takes up to about 50 seconds (search, photos, links): no new one starts when it might be cut in the middle.
+    while ((!steps || now() - began < budgetMs) && failures < 3) {
+      state = await readCuration()
+      if (state.status !== 'running' || state.lockToken !== token) break
+      const more = await step(state, ctx, tools)
+      steps += 1
+      if (more) failures = 0
+      else if (nextTask(state, ctx).type === 'idle') break
+      else failures += 1
+    }
+  } finally {
+    await save((s) => { if (s.lockToken === token) { s.lockUntil = 0; s.lockToken = '' } })
+  }
+  return { steps, run: (await readCuration()).run?.id }
+}

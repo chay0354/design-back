@@ -34,3 +34,25 @@ test('08-20: Hebrew rattan lamp search keeps lamps and drops rattan rolls', () =
   const ranked = rankResults(results, 'מנורה ראטן').map((p) => p.title)
   assert.deepEqual(ranked, ['Kids Rattan Pendant Lamp Nursery Ceiling Light', 'Boho Wicker Lampshade'])
 })
+
+test('08: "מנורת בד תלויה" keeps fabric and hanging, and refuses best-selling lamps of any kind', () => {
+  const t = translateQuery('מנורת בד תלויה')
+  assert.equal(t.keywords, 'fabric pendant lamp')
+  assert.deepEqual(t.unknown, [])
+  const ranked = rankResults([
+    { title: 'LED Desk Lamp USB Rechargeable Touch', purchases: '20000' },
+    { title: 'Crystal Ceiling Chandelier Living Room', purchases: '900' },
+    { title: 'Linen Pendant Light Nursery Hanging Lamp', purchases: '40' },
+    { title: 'Fabric Lampshade Table Lamp Bedside', purchases: '4000' },
+    { title: 'Cotton Cloth Chandelier for Kids Bedroom', purchases: '12' },
+    { title: 'Fabric Pendant Necklace', purchases: '9999' },
+  ], 'מנורת בד תלויה').map((p) => p.title)
+  assert.deepEqual(ranked, ['Linen Pendant Light Nursery Hanging Lamp', 'Cotton Cloth Chandelier for Kids Bedroom'])
+})
+
+test('08: an unknown word is reported, a near match is marked as partial', () => {
+  assert.deepEqual(translateQuery('מנורת קפיצון בד').unknown, ['קפיצון'])
+  const [near] = rankResults([{ title: 'Fabric Table Lamp' }], 'מנורת בד תלויה')
+  assert.deepEqual(near.partial, ['pendant'])
+  assert.deepEqual(translateQuery('מדבקות פרחים ורודים').required.map((g) => g[0]), ['flower', 'pink'])
+})

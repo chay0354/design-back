@@ -12,14 +12,16 @@ import { isAllowedOrigin } from '../lib/origins.js'
 import { withoutTestOrders } from '../lib/testOrders.js'
 import { logChange } from '../lib/changeLog.js'
 import { affiliateStatus, convertLinks } from '../lib/affiliate/index.js'
-import { aliexpressConfigured, listAliexpressOrders, searchAliexpressProducts } from '../lib/affiliate/aliexpress.js'
+import { aliexpressConfigured, listAliexpressOrders } from '../lib/affiliate/aliexpress.js'
 import { convertAllStoredLinks } from '../lib/affiliate/apply.js'
 import { inspectProducts, productGallery, storeProductImage } from '../lib/productInfo.js'
 import { cleanProductImage } from '../lib/productImageClean.js'
 import { productVariants, variantAffiliateLink, suggestProductTags } from '../lib/productVariants.js'
 import { processProductImage, pickBestImage } from '../lib/productImageProcess.js'
 import { prepareStudioItems, prepareStudioItem } from '../lib/studioPrepare.js'
-import { translateQuery, rankResults } from '../lib/searchRelevance.js'
+import { controlCuration, decideProposal, publicView, readCuration, tickCuration } from '../lib/curation.js'
+import { designDirections, topicSuggestions } from '../lib/curationTopics.js'
+import { findProducts } from '../lib/productSearch.js'
 import { classifyThemeImages } from '../lib/gemini.js'
 import { suggestStyleChange } from '../lib/aiStyle.js'
 import { codeAgentConfigured, codeAgentStep, codeChangeStatus, discardCodeChange, publishCodeChange, undoCodeChange } from '../lib/codeAgent.js'
@@ -156,18 +158,27 @@ router.post('/studio/aliexpress-search', route(async (req, res) => {
   const keywords = String(req.body?.keywords || '').trim()
   if (!keywords) throw new HttpError(400, 'יש לכתוב מה מחפשים')
   try {
-    // AD-05: translate the design vocabulary and keep only relevant results; say so when none are.
-    const { keywords: english, unknown } = translateQuery(keywords)
-    const raw = await searchAliexpressProducts(english || keywords, { minRating: Number(req.body?.minRating) || 0, pageSize: 50 })
-    const products = rankResults(raw, keywords).slice(0, 20)
-    res.json({
-      products,
-      searched: english || keywords,
-      note: products.length ? '' : `לא נמצאו תוצאות רלוונטיות ל״${keywords}״${unknown.length ? ' (מילים שלא תורגמו: ' + unknown.join(', ') + ')' : ''}. אפשר לנסות ניסוח אחר או להדביק קישור.`,
-    })
+    // AD-05: every word counts (material, hanging, motif). What was not understood or only partly matches is said openly.
+    const { products: all, searched, unknown } = await findProducts(keywords, { minRating: Number(req.body?.minRating) || 0 })
+    const products = all.slice(0, 20)
+    const notes = [
+      !products.length && `לא נמצאו תוצאות רלוונטיות ל״${keywords}״. אפשר לנסות ניסוח אחר או להדביק קישור.`,
+      products[0]?.partial && `לא נמצא מוצר שמתאים לכל הבקשה. אלה ההתאמות הקרובות, בכל אחת חסר מאפיין אחד.`,
+      unknown.length && `מילים שלא הובנו ולא נכללו בחיפוש: ${unknown.join(', ')}.`,
+    ].filter(Boolean)
+    res.json({ products, searched, note: notes.join(' ') })
   } catch (e) {
     throw new HttpError(502, 'AliExpress לא החזיר תוצאות: ' + String(e?.message || '').slice(0, 120))
   }
+}))
+// The studio's own work in the background: status, control, decisions on collections, and suggestions for a chosen world.
+router.get('/studio/curation', route(async (_req, res) => { res.set('Cache-Control', 'no-store').json(publicView(await readCuration())) }))
+router.post('/studio/curation/run', route(async (_req, res) => { const tick = await tickCuration({ budgetMs: 45000 }); res.json({ ...publicView(await readCuration()), tick }) }))
+router.post('/studio/curation/proposals/:id', route(async (req, res) => { res.json(publicView(await decideProposal(req.params.id, req.body || {}))) }))
+router.post('/studio/curation/:action', route(async (req, res) => { res.json(publicView(await controlCuration(req.params.action, req.body || {}))) }))
+router.get('/studio/directions', route(async (req, res) => {
+  const q = (k) => String(req.query[k] || '').slice(0, 80)
+  res.json({ topics: topicSuggestions({ world: q('world'), age: q('age'), gender: q('gender') }).slice(0, 40), directions: designDirections({ world: q('world'), topic: q('topic') }) })
 }))
 router.post('/studio/names', route(async (req, res) => { res.json(await withStudioUsage(getAdmin(),'names',null,()=>suggestNames(req.body))) }))
 router.get("/studio/builder", route(async (_req, res) => {

@@ -130,13 +130,15 @@ export async function listAliexpressOrders(from, to, { maxPages = 10 } = {}) {
  * Product search for the Studio (Design Scout): keywords → products that ship to Israel, priced in ILS,
  * most purchased first. Only values the API returns are passed on; nothing is filled in.
  */
-export async function searchAliexpressProducts(keywords, { pageSize = 20, minRating = 0 } = {}) {
+export async function searchAliexpressProducts(keywords, { pageSize = 20, minRating = 0, sort = 'LAST_VOLUME_DESC', page = 1 } = {}) {
   const json = await callAliexpress('aliexpress.affiliate.product.query', {
     keywords: String(keywords || '').slice(0, 120),
     ship_to_country: 'IL',
     target_currency: 'ILS',
     target_language: 'EN',
-    sort: 'LAST_VOLUME_DESC',
+    // Empty = AliExpress' own relevance order, better for a specific request than best sellers of anything.
+    ...(sort ? { sort } : {}),
+    page_no: String(page),
     page_size: String(Math.min(50, Math.max(1, pageSize))),
     tracking_id: process.env.ALIEXPRESS_TRACKING_ID,
   })
